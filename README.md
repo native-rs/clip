@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="media/banner.webp" width="960" alt="clip · Найди то, что скопировал.">
+  <img src="media/banner.gif" width="920" alt="clip · Найди то, что скопировал.">
 </p>
 
 <h1 align="center">clip</h1>
