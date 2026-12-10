@@ -2,7 +2,7 @@
   <a href="media/banner.gif">
     <picture>
       <source media="(prefers-reduced-motion: no-preference)" srcset="media/cover-motion.webp" type="image/webp">
-      <img src="media/cover.png" alt="Clip · Верни всё, что уже копировал" width="920" height="306">
+      <img src="media/cover.png" alt="Clip · Верни всё, что уже копировал" width="920">
     </picture>
   </a>
 </p>
@@ -38,7 +38,7 @@
 **От поиска до вставки.** Открой историю с клавиатуры, начни печатать и выбери нужный фрагмент. Чтобы возвращаться к нему постоянно, закрепи запись.
 
 <p align="center">
-  <a href="https://github.com/svlktv/buffer/blob/main/docs/media/workflow.gif"><img src="media/current-app.png" width="820" height="486" alt="Поиск и выбор записи в действующем Буфере"></a>
+  <a href="https://github.com/svlktv/buffer/blob/main/docs/media/workflow.gif"><img src="media/current-app.png" width="820" alt="Поиск и выбор записи в действующем Буфере"></a>
   <br>
   <a href="https://github.com/svlktv/buffer/blob/main/docs/media/workflow.gif">Посмотреть запись экрана</a>
 </p>
