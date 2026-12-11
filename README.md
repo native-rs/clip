@@ -3,7 +3,7 @@
   <img src="media/clip-light.svg" alt="Clip — история буфера обмена" width="100%">
 </picture>
 
-Скопировал ссылку, потом картинку, потом файл? Открой историю с клавиатуры, найди нужное и вставь.
+<picture><source media="(prefers-color-scheme: dark)" srcset="media/logo-dark.svg"><img src="media/logo-light.svg" width="24" height="24" alt=""></picture> Скопировал ссылку, потом картинку, потом файл? Открой историю с клавиатуры, найди нужное и вставь.
 
 **[Скачать действующий Буфер](https://github.com/svlktv/buffer/releases/latest)** · [Исходники Буфера](https://github.com/svlktv/buffer)
 
