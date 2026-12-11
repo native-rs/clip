@@ -1,9 +1,7 @@
-<p>
-  <picture>
-    <source media="(prefers-reduced-motion: no-preference)" srcset="media/showcase.webp" type="image/webp">
-    <img src="media/showcase.png" alt="Clip — история буфера обмена" width="1160">
-  </picture>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/clip-dark.svg">
+  <img src="media/clip-light.svg" alt="Clip — история буфера обмена" width="100%">
+</picture>
 
 Скопировал ссылку, потом картинку, потом файл? Открой историю с клавиатуры, найди нужное и вставь.
 
