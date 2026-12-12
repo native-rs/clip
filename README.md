@@ -7,11 +7,13 @@
 
 ## Clip 0.9.0 · предварительная сборка
 
+**[Скачать Clip 0.9.0 Preview для Windows 11 x64](https://github.com/native-rs/clip/releases/download/v0.9.0/Clip-Preview-Setup-0.9.0-x64.exe)** · [SHA-256](https://github.com/native-rs/clip/releases/download/v0.9.0/Clip-Preview-Setup-0.9.0-x64.exe.sha256) · [Все выпуски](https://github.com/native-rs/clip/releases)
+
 Вызови историю через Win + V или Ctrl + Alt + V. Найди текст, снимок или файл, закрепи важное и вставь запись. Нажми «Закрепить» у строки и выбери «Важное» в фильтре. В настройках можно приостановить сохранение новых записей. В шапке появится кнопка снимка, если установлен Срез и разрешена связь. При захвате окно Clip скрывается.
 
 Из меню в трее можно запустить Срез или открыть Hub, если они установлены и связаны.
 
-[Проверки и тестовый установщик](https://github.com/native-rs/clip/actions/workflows/windows.yml) · [Предыдущий Буфер 0.6.1](https://github.com/svlktv/buffer/releases/tag/v0.6.1)
+[Проверки Windows](https://github.com/native-rs/clip/actions/workflows/windows.yml) · [Предыдущий Буфер 0.6.1](https://github.com/svlktv/buffer/releases/tag/v0.6.1)
 
 ### Переход с Буфера
 
