@@ -585,6 +585,9 @@ impl App {
             return;
         }
         self.open_requested = false;
+        if let Some(web) = &self.web {
+            web.send("appearance", &native_contracts::core::preferences("native.clip").theme);
+        }
         unsafe {
             let foreground = GetForegroundWindow();
             if foreground != self.hwnd && IsChild(self.hwnd, foreground) == 0 {

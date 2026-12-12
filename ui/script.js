@@ -303,6 +303,9 @@ document.addEventListener("keydown", event => {
 });
 
 window.buffer = {
+  appearance(theme) {
+    document.documentElement.dataset.theme = theme;
+  },
   update(state) {
     updateOption.querySelector("span").textContent = state.label;
     updateOption.querySelector("small").textContent = state.version;

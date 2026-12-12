@@ -202,3 +202,5 @@ dialog button[value=clear]:focus-visible{outline-color:var(--focus)}
 .rail:hover i,.rail[data-drag] i{background:var(--native-action)}
 footer{background:var(--native-canvas);margin:0;padding:0 16px;color:var(--secondary)}
 @media(forced-colors:active){.entry[data-selected]{outline:2px solid Highlight;outline-offset:-2px}.entry[data-selected]::before{background:Highlight}}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
