@@ -43,8 +43,8 @@ const COPY_RETRY: usize = 3;
 const UPDATE_TIMER: usize = 4;
 const OPEN_KEY: i32 = 1;
 const NEXT_KEY: i32 = 2;
-const WIDTH: i32 = 420;
-const HEIGHT: i32 = 493;
+const WIDTH: i32 = 440;
+const HEIGHT: i32 = 532;
 
 thread_local! {
     static APP:RefCell<Option<App>>=const{RefCell::new(None)};
@@ -270,6 +270,7 @@ struct Row {
     id: u64,
     title: String,
     time: u64,
+    bytes: usize,
     pinned: bool,
     kind: View,
 }
@@ -593,8 +594,8 @@ impl App {
                     self.dpi = dpi;
                 }
                 let area = info.rcWork;
-                let width = self.p(WIDTH);
-                let height = self.p(HEIGHT);
+                let width = self.p(WIDTH).min(area.right - area.left);
+                let height = self.p(HEIGHT).min(area.bottom - area.top);
                 let gap = self.p(16);
                 let (x, y) = if saved {
                     self.position.unwrap()
@@ -620,8 +621,14 @@ impl App {
 
     fn place(&self, x: i32, y: i32) {
         unsafe {
-            let width = self.p(WIDTH);
-            let height = self.p(HEIGHT);
+            let mut width = self.p(WIDTH);
+            let mut height = self.p(HEIGHT);
+            let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..zeroed() };
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                width = width.min(info.rcWork.right - info.rcWork.left);
+                height = height.min(info.rcWork.bottom - info.rcWork.top);
+            }
             SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
             // Clip the GPUI surface on systems without DWM rounding.
             let diameter = self.p(16);
@@ -692,6 +699,7 @@ impl App {
                     id: record.id,
                     title: record.label.trim().chars().take(240).collect(),
                     time: record.timestamp,
+                    bytes: record.payload.size(),
                     pinned: record.pinned,
                     kind,
                 })
