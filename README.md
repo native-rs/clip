@@ -5,9 +5,11 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="media/logo-dark.svg"><img src="media/logo-light.svg" width="24" height="24" alt=""></picture> Скопировал ссылку, потом картинку, потом файл? Открой историю с клавиатуры, найди нужное и вставь.
 
-**[Скачать действующий Буфер](https://github.com/svlktv/buffer/releases/latest)** · [Исходники Буфера](https://github.com/svlktv/buffer)
+**[Скачать Буфер 0.6.1 для Windows 11 x64](https://github.com/svlktv/buffer/releases/download/v0.6.1/Buffer-Setup-0.6.1.exe)** · [Исходники Буфера](https://github.com/svlktv/buffer)
 
-## Возможности
+Clip пока на этапе проектирования. Ниже показан выпущенный Буфер.
+
+## Возможности Буфера
 
 - **Верни нужное за пару нажатий.** Открой историю через Win + V. Начни печатать, чтобы найти фрагмент текста, ссылку или имя файла.
 - **Оставь важное под рукой.** Закрепи шаблоны, команды и ссылки, к которым возвращаешься. Картинки проще узнать по миниатюрам.
