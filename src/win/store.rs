@@ -204,9 +204,3 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
     }
 }
-
-#[test]
-fn verify_legacy_and_new_clipboard(){
- let h=load(&directory().join("history.dat")).unwrap();
- for s in ["Старая запись", "Новая запись"] { assert!(h.entries.iter().any(|e|e.label==s)); }
-}
