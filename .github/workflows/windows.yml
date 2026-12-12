@@ -54,6 +54,9 @@ jobs:
             [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
           }
           '@
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\clip-preview-profile"
+          New-Item "$env:LOCALAPPDATA\native\core" -ItemType Directory -Force | Out-Null
+          '{"schema":1,"shared":{"theme":"dark","notifications":true},"shortcuts":{}}' | Set-Content "$env:LOCALAPPDATA\native\core\settings.v1.json" -Encoding utf8NoBOM
           $app = Start-Process target/release/rust-clipboard.exe -ArgumentList '--preview' -PassThru
           try {
             $deadline = (Get-Date).AddSeconds(30)
@@ -68,6 +71,15 @@ jobs:
             if (![bool]$shell.AppActivate($app.Id)) { throw 'Could not focus sample panel' }
             Start-Sleep -Milliseconds 700
             if ([ClipWindow]::GetForegroundWindow() -ne $panel) { throw 'Clip lost focus before typing' }
+            Add-Type -AssemblyName System.Drawing
+            Add-Type -AssemblyName System.Windows.Forms
+            $rect = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $im = New-Object Drawing.Bitmap($rect.Width,$rect.Height)
+            $graphics = [Drawing.Graphics]::FromImage($im)
+            $graphics.CopyFromScreen(0,0,0,0,$rect.Size)
+            $im.Save("$pwd/desktop.png",[Drawing.Imaging.ImageFormat]::Png)
+            $graphics.Dispose()
+            $im.Dispose()
             $shell.SendKeys('native')
             Start-Sleep -Milliseconds 350
             $shell.SendKeys('^a{BACKSPACE}{DOWN}{UP}')
@@ -83,6 +95,11 @@ jobs:
           } finally {
             if (!$app.HasExited) { $app.Kill() }
           }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: clip-window
+          path: desktop.png
+          if-no-files-found: error
       - name: Package native. Preview
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         shell: pwsh

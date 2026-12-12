@@ -1,11 +1,60 @@
 use crate::desktop::Desktop;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
-use native_ui::Icon;
+use native_ui::{Icon, gpui_kit::gpui_rgb};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+struct Hint(&'static str, native_ui::gpui_kit::NativeTheme);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let c = self.1.tokens.colors;
+        div().px(px(8.)).py(px(4.)).rounded(px(6.))
+            .border_1().border_color(gpui_rgb(c.rule)).bg(gpui_rgb(c.raised))
+            .text_size(px(12.)).text_color(gpui_rgb(c.ink)).child(self.0)
+    }
+}
+
+fn metadata(kind: &str, time: u64, bytes: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_secs();
+    let age = match now.saturating_sub(time) {
+        0..=59 => "только что".to_owned(),
+        secs @ 60..=3599 => format!("{} мин назад", secs / 60),
+        secs @ 3600..=86399 => format!("{} ч назад", secs / 3600),
+        secs => format!("{} дн. назад", secs / 86400),
+    };
+    if kind == "image" {
+        let size = if bytes >= 1_048_576 {
+            format!("{:.1} МБ", bytes as f32 / 1_048_576.)
+        } else {
+            format!("{} КБ", bytes.div_ceil(1024))
+        };
+        format!("{size}  ·  {age}")
+    } else {
+        format!("{}  ·  {age}", if kind == "file" { "Файлы" } else { "Текст" })
+    }
+}
+
 impl Desktop {
+    fn tool(&self, id: impl Into<SharedString>, icon: Icon, hint: &'static str,
+            selected: bool, action: Value, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = self.theme;
+        let c = theme.tokens.colors;
+        div().id(id.into()).size(px(28.)).flex_shrink_0().flex().items_center().justify_center()
+            .rounded(px(6.)).cursor_pointer()
+            .text_color(gpui_rgb(if selected { c.action_text } else { c.ink }))
+            .when(selected, |d| d.bg(gpui_rgb(c.action)))
+            .hover(move |d| d.bg(gpui_rgb(if selected { c.action_hover } else { c.pressed })))
+            .tooltip(move |_, cx| cx.new(|_| Hint(hint, theme)).into())
+            .child(theme.icon(icon))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                cx.stop_propagation();
+                this.act(action.clone(), w, cx);
+                cx.notify();
+            }))
+    }
     fn load_thumbnails(&mut self, top: usize) {
         let ids: Vec<_> = self.data["paint"]["rows"]
             .as_array()
@@ -125,33 +174,24 @@ impl Desktop {
         let settings = &self.data["settings"];
         let p = &self.data["paint"];
         let prefs = self.page == "settings";
-        let mut head = self
-            .theme
-            .toolbar()
-            .child(self.heading("Clip").cursor_move().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| (this.send)(json!({"action":"drag"}))),
-            ))
-            .child(div().flex_1());
-        if settings["capture"] == true {
-            head =
-                head.child(self.button("capture", "Снимок", false, json!({"action":"capture"}), cx))
+        let c = self.theme.tokens.colors;
+        let mut head = div().flex().items_center().h(px(48.)).flex_shrink_0()
+            .pl(px(16.)).pr(px(10.)).gap(px(4.))
+            .child(div().flex().items_center().flex_1().gap(px(10.)).h_full().cursor_move()
+                .child(self.theme.icon(Icon::Paste))
+                .child(self.heading(if prefs { "Настройки Clip" } else { "Clip" }))
+                .on_mouse_down(MouseButton::Left,
+                    cx.listener(|this, _, _, _| (this.send)(json!({"action":"drag"})))));
+        if settings["capture"] == true && !prefs {
+            head = head.child(self.tool("capture", Icon::Cut, "Снимок экрана", false, json!({"action":"capture"}), cx));
         }
         head = head
-            .child(self.button(
-                "prefs",
-                if prefs {
-                    "Назад"
-                } else {
-                    "Настройки"
-                },
-                false,
-                json!({"ui":"prefs"}),
-                cx,
-            ))
-            .child(self.button("close", "Закрыть", false, json!({"action":"close"}), cx));
-        let mut pane = self.panel();
-        let mut shell = shell.child(head);
+            .child(self.tool("prefs", if prefs { Icon::Back } else { Icon::Settings },
+                if prefs { "К истории" } else { "Настройки" }, false, json!({"ui":"prefs"}), cx))
+            .child(self.tool("close", Icon::Cancel, "Закрыть · Esc", false, json!({"action":"close"}), cx));
+        let mut pane = self.panel().px(px(8.)).py(px(4.));
+        let mut shell = shell.bg(gpui_rgb(c.paper)).rounded(px(8.)).overflow_hidden()
+            .border_1().border_color(gpui_rgb(c.rule)).child(head);
         if prefs {
             for (id, key, label) in [
                 ("win_v", "win_v", "Открывать по Win + V"),
@@ -159,15 +199,13 @@ impl Desktop {
                 ("pause", "paused", "Пауза записи истории"),
             ] {
                 let on = settings[key] == true;
-                pane = pane.child(self.item().child(div().flex_1().child(label)).child(
-                    self.button(
-                        id,
-                        if on { "Вкл." } else { "Выкл." },
-                        on,
-                        json!({"action":"change_setting","setting":id}),
-                        cx,
-                    ),
-                ));
+                pane = pane.child(self.item().py(px(13.)).child(div().flex_1().child(label))
+                    .child(self.theme.toggle_switch(on, Default::default()).id(id).cursor_pointer()
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.act(json!({"action":"change_setting","setting":id}), w, cx);
+                            cx.notify();
+                        }))));
+
             }
             let u = &self.data["update"];
             if let Some(label) = u["label"].as_str() {
@@ -210,8 +248,10 @@ impl Desktop {
                     cx,
                 )));
         } else {
-            shell = shell.child(self.theme.toolbar().child(self.filter()));
-            let mut tabs = div().flex().flex_wrap().gap(px(2.)).px(px(8.)).py(px(4.));
+            shell = shell.child(div().flex().px(px(12.)).pb(px(8.)).flex_shrink_0()
+                .child(self.filter().bg(gpui_rgb(c.canvas)).border_color(gpui_rgb(c.rule))));
+            let mut tabs = div().flex().flex_wrap().gap(px(2.)).px(px(10.)).pb(px(8.))
+                .flex_shrink_0().border_b_1().border_color(gpui_rgb(c.rule));
             for (id, label) in [
                 ("all", "Все"),
                 ("pinned", "Важное"),
@@ -220,13 +260,17 @@ impl Desktop {
                 ("file", "Файлы"),
                 ("queue", "Очередь"),
             ] {
-                tabs = tabs.child(self.button(
-                    id,
-                    label,
-                    p["view"] == id,
-                    json!({"action":"filter","view":id}),
-                    cx,
-                ))
+                let active = p["view"] == id;
+                tabs = tabs.child(div().id(id).flex().h(px(28.)).px(px(10.)).items_center()
+                    .text_size(px(12.)).rounded(px(6.)).cursor_pointer()
+                    .text_color(gpui_rgb(if active { c.ink } else { c.muted }))
+                    .when(active, |d| d.bg(gpui_rgb(c.selected)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!active, |d| d.hover(move |s| s.bg(gpui_rgb(c.hover))))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.act(json!({"action":"filter","view":id}), w, cx);
+                        cx.notify();
+                    })))
             }
             shell = shell.child(tabs);
             pane = pane.on_scroll(
@@ -257,47 +301,38 @@ impl Desktop {
                             this.act(json!({"ui":"menu","id":id}), w, cx)
                         }),
                     );
-                let (icon, kind) = match r["kind"].as_str() {
-                    Some("file") => (Icon::Folder, "Файлы"),
-                    Some("image") => (Icon::View, "Изображение"),
-                    _ => (Icon::Paste, "Текст"),
+                let kind = r["kind"].as_str().unwrap_or("text");
+                let icon = match kind {
+                    "file" => Icon::Folder,
+                    "image" => Icon::View,
+                    _ => Icon::Paste,
                 };
+                let mut thumbnail = div().size(px(40.)).flex_shrink_0().flex()
+                    .items_center().justify_center().rounded(px(6.)).overflow_hidden()
+                    .bg(gpui_rgb(c.canvas)).text_color(gpui_rgb(c.muted));
                 if let Some(pic) = self.previews.get(&id) {
-                    row = row.child(
-                        img(pic.clone())
-                            .size(px(34.))
-                            .rounded(px(4.))
-                            .object_fit(ObjectFit::Contain),
-                    );
+                    thumbnail = thumbnail.child(img(pic.clone()).size_full().object_fit(ObjectFit::Cover));
                 } else {
-                    row = row.child(self.theme.icon(icon));
+                    thumbnail = thumbnail.child(self.theme.icon(icon));
                 }
-                pane = pane.child(
-                    row.child(self.labels(r["title"].as_str().unwrap_or("").to_string(), kind))
-                        .child(self.button(
-                            format!("pin-{id}"),
-                            if pinned {
-                                "Снять"
-                            } else {
-                                "Закрепить"
-                            },
-                            pinned,
-                            json!({"action":"toggle_pin","id":id}),
-                            cx,
-                        ))
-                        .child(self.button(
-                            format!("menu-{id}"),
-                            "…",
-                            false,
-                            json!({"ui":"menu","id":id}),
-                            cx,
-                        )),
-                );
+                let title = r["title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+                let detail = metadata(kind, r["time"].as_u64().unwrap_or_default(), r["bytes"].as_u64().unwrap_or_default());
+                row = row.h(px(60.)).px(px(8.)).gap(px(10.)).child(thumbnail)
+                    .child(self.labels(title, detail))
+                    .child(div().flex().gap(px(2.)).items_center()
+                        .child(self.tool(format!("pin-{id}"), Icon::Pin, if pinned { "Открепить" } else { "Закрепить" },
+                            pinned, json!({"action":"toggle_pin","id":id}), cx))
+                        .child(self.tool(format!("menu-{id}"), Icon::More, "Действия", false, json!({"ui":"menu","id":id}), cx)));
+                pane = pane.child(row);
             }
         }
-        shell.child(pane).child(self.theme.status_bar(
-            p["status"].as_str().unwrap_or("").to_owned(),
-            format!("Очередь · {}", p["queue"].as_u64().unwrap_or(0)),
-        ))
+        let status = p["status"].as_str().unwrap_or("");
+        let queue = p["queue"].as_u64().unwrap_or_default();
+        let left = if !status.is_empty() { status.to_owned() }
+            else if prefs { format!("Clip {}", env!("CARGO_PKG_VERSION")) }
+            else { format!("Записей · {}", p["rows"].as_array().map_or(0, Vec::len)) };
+        let right = if queue > 0 { format!("Очередь · {queue}") }
+            else if prefs { "Esc  Назад".to_owned() } else { "Enter  Копировать".to_owned() };
+        shell.child(pane).child(self.theme.status_bar(left, right).flex_shrink_0().bg(gpui_rgb(c.paper)))
     }
 }
