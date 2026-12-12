@@ -1,0 +1,64 @@
+name: Clip
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile resources
+        run: |
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          Push-Location assets
+          & $rc.FullName /nologo /fo buffer.res buffer.rc
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          Pop-Location
+      - name: Check native UI dependencies
+        run: |
+          $desktop = cargo tree --locked -e normal
+          if ($LASTEXITCODE -or !($desktop -match 'gpui v0\.3') -or ($desktop -match '(wry|webview2-com) v')) { throw 'Expected GPUI desktop dependencies' }
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Build and verify setup
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = "$env:RUNNER_TEMP\Clip test"
+          $setup = (Get-ChildItem dist/*.exe)[0]
+          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /NORESTART /DIR=`"$dir`"" -PassThru -Wait
+          if ($p.ExitCode -or !(Test-Path "$dir\Buffer.exe")) { throw 'installation failed' }
+          if ((Get-Content "$env:LOCALAPPDATA\native\components\native.clip.path" -Raw) -ne "$dir\Buffer.exe") {throw 'registration failed'}
+          Set-Content -Path "$dir\user.txt" -Value keep
+          $p = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -PassThru -Wait
+          if ($p.ExitCode -or (Test-Path "$dir\Buffer.exe") -or !(Test-Path "$dir\user.txt")) { throw 'uninstall failed' }
+          (Get-FileHash $setup.FullName).Hash | Set-Content dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+      - name: Exercise GPUI preview with isolated sample data
+        run: |
+          $app = Start-Process target/release/rust-clipboard.exe -ArgumentList '--preview' -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw 'Clip terminated before opening' }
+            } until ($app.MainWindowHandle -or (Get-Date) -ge $deadline)
+            if (!$app.Responding -or !$app.MainWindowHandle) { throw 'GPUI panel is not visible' }
+            $shell = New-Object -ComObject WScript.Shell
+            if (!$shell.AppActivate($app.Id)) { throw 'Could not focus sample panel' }
+            $shell.SendKeys('native')
+            Start-Sleep -Milliseconds 300
+            $shell.SendKeys('^a{BACKSPACE}{DOWN}{UP}{ESC}')
+            Start-Sleep -Milliseconds 500
+            $app.Refresh()
+            if ($app.HasExited -or $app.MainWindowHandle) { throw 'Escape should hide Clip and keep the process alive' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
