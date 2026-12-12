@@ -17,6 +17,10 @@
       await wait(100);
     }
     await until(() => entries.children.length >= 6 && view === "all", "history did not render");
+    query.focus();
+    require(getComputedStyle(query).outlineStyle === "none" &&
+      getComputedStyle(query.closest(".search")).outlineWidth === "2px",
+      "search should have one focus ring around the entire control");
     const count = entries.children.length;
     const title = getComputedStyle(entries.querySelector(".row-title"));
     const titleWeight = title.fontWeight;
