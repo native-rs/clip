@@ -29,14 +29,6 @@ jobs:
       - name: Preserve custom path, settings and encrypted history
         run: |
           $ErrorActionPreference='Stop'
-          Add-Type @'
-          using System;
-          using System.Runtime.InteropServices;
-          public class Legacy {
-            [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c,string t);
-            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,uint m,IntPtr a,IntPtr b);
-          }
-          '@
           $dir="$env:RUNNER_TEMP\Пользователь\Буфер"
           $settings="$env:LOCALAPPDATA\Buffer"
           $history="$settings\history.dat"
@@ -51,10 +43,12 @@ jobs:
             Start-Sleep 5
             Set-Clipboard -Value $label
             Start-Sleep 3
-            $w=[Legacy]::FindWindow('Buffer.Clipboard.Panel',$null)
-            if (!$w -or $app.HasExited){throw "no resident process"}
-            [void][Legacy]::PostMessage($w,0x8004,0,0)
-            if (!$app.WaitForExit(9000) -or $app.ExitCode -or !(Test-Path $history)){throw 'no history'}
+            if ($app.HasExited){throw "no resident process $($app.ExitCode)"}
+            Get-ChildItem $settings
+            Start-Process "$dir\Buffer.exe" -ArgumentList '--exit' -Wait
+            if (!$app.WaitForExit(9000)){throw "Exit timed out"}
+            if ($app.ExitCode){throw "Window error $($app.ExitCode)"}
+            if (!(Test-Path $history)){throw 'no history on disk'}
           }
           InstallApp (Get-ChildItem legacy/dist/*.exe)[0].FullName "/DIR=""$dir"""
           Record "Старая запись"
@@ -65,4 +59,4 @@ jobs:
           Record "Новая запись"
           $p=Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT /NORESTART" -PassThru -Wait
           if ($p.ExitCode -or (Test-Path "$dir\Buffer.exe")){throw "remove failed"}
-          cargo test --locked --config profile.test.debug=0 verify_legacy_and_new_clipboard
+          cargo test --target-dir legacy/target --locked --config profile.test.debug=0 verify_legacy_and_new_clipboard
