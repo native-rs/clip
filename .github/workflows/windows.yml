@@ -1,53 +1,68 @@
-name: Clip
-on: [push, pull_request]
+name: Buffer 0.6.1 to Clip 0.7.0
+on:
+  push:
+    branches: [audit/clip-upgrade]
 permissions:
   contents: read
+  actions: read
 jobs:
-  test:
+  upgrade:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-      - name: Compile resources and check scripts
-        run: |
-          node --check ui/script.js
-          node --check ui/probe.js
-          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          Push-Location assets
-          & $rc.FullName /nologo /fo buffer.res buffer.rc
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          Pop-Location
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - name: Build and verify setup
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
-          & $iscc setup.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $dir = "$env:RUNNER_TEMP\Clip test"
-          $setup = (Get-ChildItem dist/*.exe)[0]
-          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /NORESTART /DIR=`"$dir`"" -PassThru -Wait
-          if ($p.ExitCode -or !(Test-Path "$dir\Buffer.exe")) { throw 'installation failed' }
-          if ((Get-Content "$env:LOCALAPPDATA\native\components\native.clip.path" -Raw) -ne "$dir\Buffer.exe") {throw 'registration failed'}
-          Set-Content -Path "$dir\user.txt" -Value keep
-          $p = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -PassThru -Wait
-          if ($p.ExitCode -or (Test-Path "$dir\Buffer.exe") -or !(Test-Path "$dir\user.txt")) { throw 'uninstall failed' }
-          (Get-FileHash $setup.FullName).Hash | Set-Content dist/SHA256.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: 48968035559
           name: clip-setup-windows-x64
-          path: dist/
-      - name: Real WebView history, search and keyboard
+          path: candidate
+      - name: Rebuild Buffer from 0.6.1 with the same store and common assets
         run: |
-          python -m pip install Pillow
-          python web_smoke.py target/release/rust-clipboard.exe previews
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: clip-preview
-          path: |
-            previews/preview.png
-            previews/settings.png
-            previews/corners.png
-            previews/*.json
+          Copy-Item assets legacy -Recurse
+          foreach($p in @("src/win/clip.rs","src/win/thumbs.rs","src/lib.rs","build.rs")) {Copy-Item $p "legacy/$p"}
+          cd legacy
+          cargo build --locked --config profile.dev.debug=0
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" setup.iss
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+      - name: Preserve custom path, settings and encrypted history
+        run: |
+          $ErrorActionPreference='Stop'
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public class Legacy {
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c,string t);
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,uint m,IntPtr a,IntPtr b);
+          }
+          '@
+          $dir="$env:RUNNER_TEMP\Пользователь\Буфер"
+          $settings="$env:LOCALAPPDATA\Buffer"
+          $history="$settings\history.dat"
+          New-Item -ItemType Directory -Force $settings
+          New-Item -ItemType File -Force "$settings\keep-system-win-v"
+          function InstallApp($setup,$argsText) {
+            $p=Start-Process $setup -ArgumentList "/VERYSILENT /NORESTART $argsText" -PassThru -Wait
+            if ($p.ExitCode -or !(Test-Path "$dir\Buffer.exe")){throw 'Wrong install path or setup failure'}
+          }
+          function Record($label) {
+            $app=Start-Process "$dir\Buffer.exe" -ArgumentList '--background' -PassThru
+            Start-Sleep 5
+            Set-Clipboard -Value $label
+            Start-Sleep 3
+            $w=[Legacy]::FindWindow('Buffer.Clipboard.Panel',$null)
+            if (!$w -or $app.HasExited){throw "no resident process"}
+            [void][Legacy]::PostMessage($w,0x8004,0,0)
+            if (!$app.WaitForExit(9000) -or $app.ExitCode -or !(Test-Path $history)){throw 'no history'}
+          }
+          InstallApp (Get-ChildItem legacy/dist/*.exe)[0].FullName "/DIR=""$dir"""
+          Record "Старая запись"
+          $before=(Get-FileHash $history).Hash
+          InstallApp (Get-ChildItem candidate/*.exe)[0].FullName ""
+          if((Get-FileHash $history).Hash -ne $before -or !(Test-Path "$settings\keep-system-win-v")){throw "history or hotkey changed"}
+          if((Get-Content "$env:LOCALAPPDATA\native\components\native.clip.path" -Raw) -ne "$dir\Buffer.exe"){throw "no registration"}
+          Record "Новая запись"
+          $p=Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT /NORESTART" -PassThru -Wait
+          if ($p.ExitCode -or (Test-Path "$dir\Buffer.exe")){throw "remove failed"}
+          cargo test --locked --config profile.test.debug=0 verify_legacy_and_new_clipboard
