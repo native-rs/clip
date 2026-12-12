@@ -103,6 +103,7 @@ impl Updater {
     pub fn interface(&self) -> Interface {
         use Phase::*;
         let label = match &self.phase {
+            AwaitingCheck if cfg!(feature = "hub-preview") => "Обновления Preview в Hub".into(),
             AwaitingCheck => "Проверить обновления".into(),
             Checking => "Проверяем обновления…".into(),
             Current => "Установлена последняя версия".into(),
@@ -120,6 +121,9 @@ impl Updater {
     }
 
     pub fn check(&mut self) {
+        if cfg!(feature = "hub-preview") {
+            return;
+        }
         if matches!(self.phase, Phase::Checking | Phase::Downloading(_)) {
             return;
         }
