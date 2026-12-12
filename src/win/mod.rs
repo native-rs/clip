@@ -35,10 +35,9 @@ const EXIT: u32 = WM_APP + 4;
 const READY: u32 = WM_APP + 5;
 const DISMISS: u32 = WM_APP + 6;
 const INITIAL_READ: u32 = WM_APP + 7;
-const WEB: u32 = WM_APP + 8;
+const UI_COMMAND: u32 = WM_APP + 8;
 const UPDATE_CHECK: u32 = WM_APP + 9;
 const UPDATE_EVENT: u32 = WM_APP + 10;
-const TEST: u32 = WM_APP + 12;
 const CLIP_RETRY: usize = 2;
 const COPY_RETRY: usize = 3;
 const UPDATE_TIMER: usize = 4;
@@ -144,59 +143,51 @@ pub fn run() {
             return;
         }
 
-        let panel = match panel::Panel::new(hwnd, demo) {
-            Ok(panel) => panel,
-            Err(error) => {
-                let text = wide(&format!(
-                    "Не удалось запустить интерфейс WebView2.\n{error}"
-                ));
-                MessageBoxW(null_mut(), text.as_ptr(), w!("Clip"), MB_ICONERROR);
-                DestroyWindow(hwnd);
-                if !icon.is_null() {
-                    DestroyIcon(icon);
+        let proxy = hwnd;
+        crate::desktop::open(
+            "Clip",
+            (WIDTH as f32, HEIGHT as f32),
+            (310., 330.),
+            true,
+            "Поиск по истории",
+            Box::new(move |target| {
+                let hwnd = target as HWND;
+                let (panel, send, updates) = panel::Panel::new(target);
+                SetWindowSubclass(hwnd, Some(subclass), 1, 0);
+                let mut app = App::new(hwnd, icon, demo, panel);
+                if !demo {
+                    app.paused = pause.unwrap_or(false);
+                    app.listen = AddClipboardFormatListener(hwnd) != 0;
+                    app.fallback = RegisterHotKey(
+                        hwnd,
+                        OPEN_KEY,
+                        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                        b'V' as u32,
+                    ) != 0;
+                    app.queue_key = RegisterHotKey(
+                        hwnd,
+                        NEXT_KEY,
+                        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                        b'B' as u32,
+                    ) != 0;
+                    if app.win_v {
+                        app.hook = enable_hook(hwnd);
+                    }
+                    app.tray(NIM_ADD);
                 }
-                if !mutex.is_null() {
-                    CloseHandle(mutex);
+                APP.with(|state| *state.borrow_mut() = Some(app));
+                if !demo {
+                    PostMessageW(hwnd, INITIAL_READ, 0, 0);
+                    PostMessageW(hwnd, UPDATE_CHECK, 0, 0);
+                    SetTimer(hwnd, UPDATE_TIMER, update::INTERVAL_MS, None);
                 }
-                return;
-            }
-        };
-        let mut app = App::new(hwnd, icon, demo, panel);
-        if !demo {
-            app.paused = pause.unwrap_or(false);
-            app.listen = AddClipboardFormatListener(hwnd) != 0;
-            app.fallback = RegisterHotKey(
-                hwnd,
-                OPEN_KEY,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                b'V' as u32,
-            ) != 0;
-            app.queue_key = RegisterHotKey(
-                hwnd,
-                NEXT_KEY,
-                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                b'B' as u32,
-            ) != 0;
-            if app.win_v {
-                app.hook = enable_hook(hwnd);
-            }
-            app.tray(NIM_ADD);
-        }
-        APP.with(|state| *state.borrow_mut() = Some(app));
-        PostMessageW(hwnd, WEB, 0, 0);
-        if !demo {
-            PostMessageW(hwnd, INITIAL_READ, 0, 0);
-            PostMessageW(hwnd, UPDATE_CHECK, 0, 0);
-            SetTimer(hwnd, UPDATE_TIMER, update::INTERVAL_MS, None);
-        }
-        if !background || OPEN_ON_START.with(|open| open.take()) {
-            PostMessageW(hwnd, OPEN, 0, 0);
-        }
-        let mut msg: MSG = zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+                if !background || OPEN_ON_START.with(|open| open.take()) {
+                    PostMessageW(hwnd, OPEN, 0, 0);
+                }
+                (send, updates)
+            }),
+        );
+        DestroyWindow(proxy);
         APP.with(|state| {
             state.borrow_mut().take();
         });
@@ -210,37 +201,43 @@ pub fn run() {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if msg == WM_NCCALCSIZE {
-        // Keep the frame style for DWM without reducing the WebView's client area.
-        return 0;
-    }
-    if msg == WM_NCHITTEST {
-        return HTCLIENT as LRESULT;
-    }
-    if msg == OPEN && APP.with(|app| app.try_borrow().is_ok_and(|state| state.is_none())) {
-        OPEN_ON_START.with(|open| open.set(true));
-        return 0;
-    }
-    if msg == EXIT {
-        // Close the WebView controller before Windows destroys its parent.
-        with_app(|app| {
-            app.web.take();
-        });
-        unsafe {
-            DestroyWindow(hwnd);
+    if matches!(msg, OPEN | EXIT | SET_PAUSE | SREZ_REVISION) {
+        if let Some(target) = with_app(|app| app.hwnd) {
+            unsafe {
+                PostMessageW(target, msg, wp, lp);
+            }
+        } else if msg == OPEN {
+            OPEN_ON_START.with(|pending| pending.set(true));
         }
         return 0;
     }
-    if msg == WM_DESTROY {
-        with_app(|app| app.shutdown());
-        unsafe {
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+unsafe extern "system" fn subclass(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if msg == EXIT {
+            with_app(|app| app.shutdown());
+            RemoveWindowSubclass(hwnd, Some(subclass), id);
             PostQuitMessage(0);
+            return 0;
         }
-        return 0;
+        if let Some(value) = with_app(|app| app.message(msg, wp, lp)).flatten() {
+            if !matches!(
+                msg,
+                WM_DPICHANGED | WM_ACTIVATE | WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE
+            ) {
+                return value;
+            }
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
     }
-    with_app(|app| app.message(msg, wp, lp))
-        .flatten()
-        .unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -250,6 +247,7 @@ enum View {
     Text,
     Image,
     File,
+    Pinned,
     Queue,
 }
 
@@ -260,6 +258,7 @@ impl View {
             "text" => Self::Text,
             "image" => Self::Image,
             "file" => Self::File,
+            "pinned" => Self::Pinned,
             "queue" => Self::Queue,
             _ => return None,
         })
@@ -289,6 +288,7 @@ struct PanelState {
 
 #[derive(Serialize)]
 struct Settings {
+    capture: bool,
     win_v: bool,
     startup: bool,
     paused: bool,
@@ -304,9 +304,7 @@ struct App {
     hwnd: HWND,
     icon: HICON,
     old_focus: HWND,
-    web: Option<panel::Panel>,
-    web_ready: bool,
-    open_requested: bool,
+    ui: Option<panel::Panel>,
     history: History,
     writer: Option<store::Writer>,
     formats: clip::Formats,
@@ -336,7 +334,7 @@ struct App {
 }
 
 impl App {
-    fn new(hwnd: HWND, icon: HICON, demo: bool, web: panel::Panel) -> Self {
+    fn new(hwnd: HWND, icon: HICON, demo: bool, ui: panel::Panel) -> Self {
         let path = store::directory().join("history.dat");
         let data = if demo {
             Ok(example_history())
@@ -354,9 +352,7 @@ impl App {
             hwnd,
             icon,
             old_focus: null_mut(),
-            web: Some(web),
-            web_ready: false,
-            open_requested: false,
+            ui: Some(ui),
             history: data.unwrap_or_default(),
             writer,
             formats: clip::Formats::register(),
@@ -404,18 +400,9 @@ impl App {
                 {
                     self.hide(false)
                 }
-                WEB => {
-                    while let Some(cmd) = self.web.as_ref().and_then(|web| web.command()) {
+                UI_COMMAND => {
+                    while let Some(cmd) = self.ui.as_ref().and_then(|ui| ui.command()) {
                         self.command(cmd);
-                    }
-                }
-                TEST if self.demo => {
-                    if let Some(web) = &self.web {
-                        web.execute(match wp {
-                            1 => "document.getElementById('options').click()",
-                            2 => "query.value='Заказ'; query.dispatchEvent(new Event('input',{bubbles:true}))",
-                            _ => include_str!("../../ui/probe.js"),
-                        });
                     }
                 }
                 READY => self.image_ready(),
@@ -476,11 +463,6 @@ impl App {
                 WM_HOTKEY if wp as i32 == NEXT_KEY => self.next(),
                 WM_TIMER if wp == CLIP_RETRY => self.capture(),
                 WM_TIMER if wp == COPY_RETRY => self.restore(),
-                WM_SIZE => {
-                    if let Some(web) = &self.web {
-                        web.resize(self.hwnd);
-                    }
-                }
                 WM_ENTERSIZEMOVE => self.moving = true,
                 WM_EXITSIZEMOVE => {
                     self.moving = false;
@@ -518,14 +500,6 @@ impl App {
     fn command(&mut self, cmd: panel::Command) {
         use panel::Command::*;
         match cmd {
-            Ready => {
-                self.web_ready = true;
-                if self.open_requested {
-                    self.show();
-                } else if let Some(web) = &self.web {
-                    web.visibility(false);
-                }
-            }
             Copy { id } if self.visible() && self.entry(id).is_some() => {
                 self.start_copy(id, false, false)
             }
@@ -538,6 +512,15 @@ impl App {
                     ClientToScreen(self.hwnd, &mut point);
                 }
                 self.menu(Some(id), false, Some(point));
+            }
+            TogglePin { id } if self.visible() && self.entry(id).is_some() => self.toggle_pin(id),
+            Capture if self.visible() && !self.demo => {
+                if self.can_capture() {
+                    self.hide(true);
+                    Self::launch_peer(true);
+                } else {
+                    self.send_settings();
+                }
             }
             Settings if self.visible() => self.send_settings(),
             Update if self.visible() && !self.demo => {
@@ -564,13 +547,6 @@ impl App {
                 }
             }
             Previews { ids } if self.visible() => self.request_previews(ids),
-            Probe { result } if self.demo => {
-                if let Some(path) = std::env::var_os("BUFFER_TEST_REPORT") {
-                    if let Ok(data) = serde_json::to_vec(&result) {
-                        let _ = std::fs::write(path, data);
-                    }
-                }
-            }
             _ => {}
         }
     }
@@ -580,11 +556,12 @@ impl App {
     }
 
     fn show(&mut self) {
-        if !self.web_ready {
-            self.open_requested = true;
-            return;
+        if let Some(ui) = &self.ui {
+            ui.send(
+                "appearance",
+                &native_contracts::core::preferences("native.clip").theme,
+            );
         }
-        self.open_requested = false;
         unsafe {
             let foreground = GetForegroundWindow();
             if foreground != self.hwnd && IsChild(self.hwnd, foreground) == 0 {
@@ -630,20 +607,14 @@ impl App {
                 );
             }
             self.open_since = Some(Instant::now());
-            if let Some(web) = &self.web {
-                web.visibility(true);
-            }
             if self.demo && std::env::var_os("BUFFER_TEST_REPORT").is_some() {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             } else {
                 ShowWindow(self.hwnd, SW_SHOW);
                 activate(self.hwnd);
-                if let Some(web) = &self.web {
-                    web.focus();
-                }
             }
             self.push(true, true);
-            self.send_update();
+            self.send_settings();
         }
     }
 
@@ -652,21 +623,17 @@ impl App {
             let width = self.p(WIDTH);
             let height = self.p(HEIGHT);
             SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
-            // Clip both the WebView and the top-level surface on systems without DWM rounding.
+            // Clip the GPUI surface on systems without DWM rounding.
             let diameter = self.p(16);
             let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
             if !region.is_null() && SetWindowRgn(self.hwnd, region, 1) == 0 {
                 DeleteObject(region);
             }
         }
-        if let Some(web) = &self.web {
-            web.resize(self.hwnd);
-        }
     }
 
     fn hide(&mut self, focus: bool) {
         self.pending = None;
-        self.open_requested = false;
         self.open_since = None;
         self.requested_previews.clear();
         self.images.request(VecDeque::new());
@@ -675,8 +642,8 @@ impl App {
             let foreground = GetForegroundWindow();
             let active = foreground == self.hwnd || IsChild(self.hwnd, foreground) != 0;
             ShowWindow(self.hwnd, SW_HIDE);
-            if let Some(web) = &self.web {
-                web.visibility(false);
+            if let Some(ui) = &self.ui {
+                ui.send("hidden", &true);
             }
             if focus && active && !self.old_focus.is_null() && IsWindow(self.old_focus) != 0 {
                 activate(self.old_focus);
@@ -705,7 +672,7 @@ impl App {
     }
 
     fn push(&self, reset: bool, open: bool) {
-        if !self.web_ready || !self.visible() {
+        if !self.visible() {
             return;
         }
         let mut rows: Vec<_> = self
@@ -719,6 +686,7 @@ impl App {
                 };
                 let allowed = self.view == View::All
                     || self.view == kind
+                    || (self.view == View::Pinned && record.pinned)
                     || (self.view == View::Queue && self.queue.contains(&record.id));
                 allowed.then(|| Row {
                     id: record.id,
@@ -732,8 +700,8 @@ impl App {
         if self.view == View::Queue {
             rows.sort_by_key(|row| self.queue.iter().position(|id| *id == row.id));
         }
-        if let Some(web) = &self.web {
-            web.send(
+        if let Some(ui) = &self.ui {
+            ui.send(
                 "paint",
                 &PanelState {
                     rows,
@@ -755,11 +723,44 @@ impl App {
         self.push(false, false);
     }
 
+    fn toggle_pin(&mut self, id: u64) {
+        if self.history.toggle_pin(id) {
+            self.persist();
+            self.redraw();
+        }
+    }
+
+    fn can_capture(&self) -> bool {
+        !self.demo
+            && native_contracts::runtime::Catalog::current()
+                .is_ok_and(|c| c.can_signal("native.clip", "native.srez", "srez.capture.open"))
+    }
+
+    fn launch_peer(capture: bool) {
+        std::thread::spawn(move || {
+            use native_contracts::{
+                Action, CaptureMode,
+                runtime::{Catalog, request},
+            };
+            let op = if capture {
+                Action::CaptureOpen {
+                    mode: CaptureMode::Region,
+                }
+            } else {
+                Action::HubOpen {}
+            };
+            if let (Ok(c), Ok(req)) = (Catalog::current(), request("native.clip", op)) {
+                let _ = c.dispatch(&req);
+            }
+        });
+    }
+
     fn send_settings(&self) {
-        if let Some(web) = &self.web {
-            web.send(
+        if let Some(ui) = &self.ui {
+            ui.send(
                 "settings",
                 &Settings {
+                    capture: self.can_capture(),
                     win_v: self.win_v,
                     startup: autostarts(),
                     paused: self.paused,
@@ -770,9 +771,9 @@ impl App {
     }
 
     fn send_update(&self) {
-        if self.web_ready && self.visible() {
-            if let Some(web) = &self.web {
-                web.send("update", &self.updater.interface());
+        if self.visible() {
+            if let Some(ui) = &self.ui {
+                ui.send("update", &self.updater.interface());
             }
         }
     }
@@ -870,8 +871,8 @@ impl App {
             })
             .collect();
         if !results.is_empty() {
-            if let Some(web) = &self.web {
-                web.send("previews", &results);
+            if let Some(ui) = &self.ui {
+                ui.send("previews", &results);
             }
         }
     }
@@ -998,9 +999,7 @@ impl App {
                 activate(self.hwnd);
                 item(1, "Открыть историю", false);
                 if let Ok(c) = native_contracts::runtime::Catalog::current() {
-                    if c.enabled("native.clip")
-                        && c.resolve("native.srez", Some("srez.capture.open")).is_ok()
-                    {
+                    if c.can_signal("native.clip", "native.srez", "srez.capture.open") {
                         item(7, "Сделать снимок в Срезе", false);
                     }
                     if c.enabled("native.clip") && c.resolve("native.hub", None).is_ok() {
@@ -1065,24 +1064,7 @@ impl App {
                     self.change_setting(panel::Setting::Clear);
                 }
                 6 => self.change_setting(panel::Setting::Exit),
-                7 | 8 => {
-                    std::thread::spawn(move || {
-                        use native_contracts::{
-                            Action, CaptureMode,
-                            runtime::{Catalog, request},
-                        };
-                        let op = if action == 7 {
-                            Action::CaptureOpen {
-                                mode: CaptureMode::Region,
-                            }
-                        } else {
-                            Action::HubOpen {}
-                        };
-                        if let (Ok(c), Ok(req)) = (Catalog::current(), request("native.clip", op)) {
-                            let _ = c.dispatch(&req);
-                        }
-                    });
-                }
+                7 | 8 => Self::launch_peer(action == 7),
                 20 => {
                     if let Some(id) = entry {
                         self.start_copy(id, true, false);
@@ -1090,10 +1072,7 @@ impl App {
                 }
                 21 => {
                     if let Some(id) = entry {
-                        if self.history.toggle_pin(id) {
-                            self.persist();
-                            self.redraw();
-                        }
+                        self.toggle_pin(id);
                     }
                 }
                 22 => {
