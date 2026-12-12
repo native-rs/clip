@@ -13,7 +13,7 @@ const settingsMenu = $("settingsMenu");
 const clearDialog = $("clearDialog");
 const updateOption = $("updateOption");
 const updateBadge = $("updateBadge");
-const filterLabels = { all: "Все записи", text: "Текст", image: "Картинки", file: "Файлы", queue: "Очередь" };
+const filterLabels = { all: "Все записи", pinned:"Закреплённые", text: "Текст", image: "Картинки", file: "Файлы", queue: "Очередь" };
 const kindLabels = { text: "Текст", image: "Изображение", file: "Файл" };
 const dateFormat = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const countRules = new Intl.PluralRules("ru");
@@ -43,6 +43,25 @@ function icon(className, label) {
   return button;
 }
 
+// Render only fixed local geometry. Entry titles remain text nodes.
+const shapes = {
+  image:"M2 4h16v12H2z M2 13l5-5 5 5 3-3 3 3 M13 7h1",
+  text:"M3 5h14M3 9h10M3 13h14M3 17h8",
+  archive:"M4 3h12v14H4z M9 3v2h2v2H9v2h2v2 M9 12h2v2H9z",
+  file:"M4 2h7l5 5v11H4z M11 2v5h5",
+  pin:"M8 3h7l-1 2v5l2 3H7l2-3V5z M11.5 13v5"
+};
+function glyph(key) {
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  const path=document.createElementNS(svg.namespaceURI,"path");
+  svg.setAttribute("viewBox","0 0 20 20");
+  svg.setAttribute("aria-hidden","true");
+  svg.dataset.shape=key;
+  path.setAttribute("d",shapes[key]);
+  svg.append(path);
+  return svg;
+}
+
 function rowNode(row) {
   const cell = document.createElement("article");
   cell.className = "entry";
@@ -57,10 +76,13 @@ function rowNode(row) {
   const meta = document.createElement("span");
   meta.className = "row-meta";
   const when = row.time > 0 ? dateFormat.format(new Date(row.time * 1000)) : "";
-  const type = row.kind === "image" ? "" : kindLabels[row.kind];
+  const kind = row.kind !== "file" ? row.kind :
+    /\.(zip|tgz|tar|tar\.gz|rar|7z)$/i.test(row.title) ? "archive" :
+    /\.(png|jpe?g|gif|webp|bmp)$/i.test(row.title) ? "image" : "file";
+  const type = kind==="archive" ? "Архив" : kindLabels[row.kind];
   meta.textContent = [type, when, row.pinned ? "Закреплено" : ""].filter(Boolean).join("  ·  ");
   copy.append(title, meta);
-  pick.append(copy);
+  pick.append(glyph(kind),copy);
   if (row.kind === "image") {
     const asset = document.createElement("span");
     asset.className = "asset";
@@ -78,7 +100,14 @@ function rowNode(row) {
     event.preventDefault();
     openMenu({x:event.clientX,y:event.clientY});
   });
-  cell.append(pick, more);
+  const pin = document.createElement("button");
+  pin.className="icon pin";
+  pin.title = row.pinned ? "Открепить" : "Закрепить";
+  pin.setAttribute("aria-pressed",String(row.pinned));
+  pin.setAttribute("aria-label",pin.title);
+  pin.append(glyph("pin"));
+  pin.addEventListener("click",()=>send({action:"toggle_pin",id:row.id}));
+  cell.append(pick, pin, more);
   return cell;
 }
 
@@ -271,6 +300,8 @@ for (const button of [updateOption, updateBadge]) {
 }
 $("close").addEventListener("click", () => send({action:"close"}));
 document.addEventListener("contextmenu", event => event.preventDefault());
+$("capture").addEventListener("click",()=>send({action:"capture"}));
+$("pause").addEventListener("click",()=>send({action:"change_setting",setting:"pause"}));
 query.addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => send({action:"search",query:query.value}), 35);
@@ -317,6 +348,11 @@ window.buffer = {
     $("hint").hidden = show;
   },
   settings(state) {
+    $("capture").hidden = !state.capture;
+    const pause=$("pause");
+    pause.title = state.paused ? "Возобновить запись" : "Приостановить запись";
+    pause.setAttribute("aria-label",pause.title);
+    pause.setAttribute("aria-pressed",String(state.paused));
     for (const [setting, checked] of Object.entries({win_v:state.win_v,startup:state.startup,pause:state.paused})) {
       settingsMenu.querySelector(`[data-setting="${setting}"]`).setAttribute("aria-checked", String(checked));
     }
@@ -332,6 +368,7 @@ window.buffer = {
     }
   },
   paint(state) {
+    const pinFocus = document.activeElement?.classList.contains("pin") ? document.activeElement.parentElement.dataset.id : null;
     const old = rows[selected]?.id;
     const offset = state.reset ? 0 : viewport.scrollTop;
     rows = state.rows;
@@ -355,12 +392,16 @@ window.buffer = {
     }
     entries.replaceChildren(frag);
     $("empty").hidden = rows.length > 0;
-    $("emptyTitle").textContent = query.value ? "Совпадений нет" : view === "queue" ? "Очередь пуста" : "Нет записей";
-    $("emptyHint").textContent = query.value ? "Попробуй другой запрос." : view === "queue" ? "Добавляй записи через меню строки." : "Скопируй текст, изображение или файл.";
+    $("emptyTitle").textContent = query.value ? "Совпадений нет" : view === "pinned" ? "Нет закреплённых записей" : view === "queue" ? "Очередь пуста" : "Нет записей";
+    $("emptyHint").textContent = query.value ? "Попробуй другой запрос." : view === "pinned" ? "Нажми на булавку рядом с записью." : view === "queue" ? "Добавляй записи через меню строки." : "Скопируй текст, изображение или файл.";
     $("count").textContent = rows.length ? rows.length + " " + plural[countRules.select(rows.length)] : "";
     stopMotion();
     viewport.scrollTop = offset;
     markSelected(state.reset ? 0 : Math.max(0, rows.findIndex(row => row.id === old)),false);
+    if (pinFocus && !state.open) {
+      const row = rows.find(r => String(r.id) === pinFocus) || rows[selected];
+      (listNodes.get(row?.id)?.querySelector(".pin") || query).focus({preventScroll:true});
+    }
     this.status(state.status,state.queueKey);
     visibleSignature = "reset";
     updateThumb();

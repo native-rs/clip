@@ -31,6 +31,8 @@ pub enum Setting {
 pub enum Command {
     Ready,
     Copy { id: u64 },
+    Capture,
+    TogglePin { id: u64 },
     EntryMenu { id: u64, x: i32, y: i32 },
     Settings,
     Update,

@@ -250,6 +250,7 @@ enum View {
     Text,
     Image,
     File,
+    Pinned,
     Queue,
 }
 
@@ -260,6 +261,7 @@ impl View {
             "text" => Self::Text,
             "image" => Self::Image,
             "file" => Self::File,
+            "pinned" => Self::Pinned,
             "queue" => Self::Queue,
             _ => return None,
         })
@@ -289,6 +291,7 @@ struct PanelState {
 
 #[derive(Serialize)]
 struct Settings {
+    capture: bool,
     win_v: bool,
     startup: bool,
     paused: bool,
@@ -539,6 +542,15 @@ impl App {
                 }
                 self.menu(Some(id), false, Some(point));
             }
+            TogglePin { id } if self.visible() && self.entry(id).is_some() => self.toggle_pin(id),
+            Capture if self.visible() && !self.demo => {
+                if self.can_capture() {
+                    self.hide(true);
+                    Self::launch_peer(true);
+                } else {
+                    self.send_settings();
+                }
+            }
             Settings if self.visible() => self.send_settings(),
             Update if self.visible() && !self.demo => {
                 self.updater.activate();
@@ -646,7 +658,7 @@ impl App {
                 }
             }
             self.push(true, true);
-            self.send_update();
+            self.send_settings();
         }
     }
 
@@ -722,6 +734,7 @@ impl App {
                 };
                 let allowed = self.view == View::All
                     || self.view == kind
+                    || (self.view == View::Pinned && record.pinned)
                     || (self.view == View::Queue && self.queue.contains(&record.id));
                 allowed.then(|| Row {
                     id: record.id,
@@ -758,11 +771,36 @@ impl App {
         self.push(false, false);
     }
 
+    fn toggle_pin(&mut self, id:u64){
+        if self.history.toggle_pin(id) {
+            self.persist();
+            self.redraw();
+        }
+    }
+
+    fn can_capture(&self)->bool{
+        !self.demo && native_contracts::runtime::Catalog::current()
+            .is_ok_and(|c| c.can_signal("native.clip", "native.srez", "srez.capture.open"))
+    }
+
+    fn launch_peer(capture:bool){
+        std::thread::spawn(move || {
+            use native_contracts::{Action, CaptureMode, runtime::{Catalog,request}};
+            let op = if capture {
+                Action::CaptureOpen { mode: CaptureMode::Region }
+            } else { Action::HubOpen {} };
+            if let (Ok(c),Ok(req))=(Catalog::current(),request("native.clip",op)){
+                let _ = c.dispatch(&req);
+            }
+        });
+    }
+
     fn send_settings(&self) {
         if let Some(web) = &self.web {
             web.send(
                 "settings",
                 &Settings {
+                    capture:self.can_capture(),
                     win_v: self.win_v,
                     startup: autostarts(),
                     paused: self.paused,
@@ -1067,24 +1105,7 @@ impl App {
                     self.change_setting(panel::Setting::Clear);
                 }
                 6 => self.change_setting(panel::Setting::Exit),
-                7 | 8 => {
-                    std::thread::spawn(move || {
-                        use native_contracts::{
-                            Action, CaptureMode,
-                            runtime::{Catalog, request},
-                        };
-                        let op = if action == 7 {
-                            Action::CaptureOpen {
-                                mode: CaptureMode::Region,
-                            }
-                        } else {
-                            Action::HubOpen {}
-                        };
-                        if let (Ok(c), Ok(req)) = (Catalog::current(), request("native.clip", op)) {
-                            let _ = c.dispatch(&req);
-                        }
-                    });
-                }
+                7 | 8 => Self::launch_peer(action==7),
                 20 => {
                     if let Some(id) = entry {
                         self.start_copy(id, true, false);
@@ -1092,10 +1113,7 @@ impl App {
                 }
                 21 => {
                     if let Some(id) = entry {
-                        if self.history.toggle_pin(id) {
-                            self.persist();
-                            self.redraw();
-                        }
+                        self.toggle_pin(id);
                     }
                 }
                 22 => {
