@@ -1,6 +1,6 @@
 :root{
  color-scheme:light dark;
- font:400 13px var(--native-font-family);color:var(--native-ink);
+ font:400 var(--native-body-size) var(--native-font-family);color:var(--native-ink);
  --edge:var(--native-edge);--line:var(--native-rule);
  --secondary:var(--native-muted);--focus:var(--native-focus);
 }
@@ -18,7 +18,7 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   grid-template-rows: 48px 48px minmax(0, 1fr) 34px;
   overflow: hidden;
   border: 1px solid var(--native-paper);
-  border-radius: 8px;
+  border-radius: var(--native-popup-radius);
   background: var(--native-paper);
   
 }
@@ -31,7 +31,7 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 }
 .titlebar:active { cursor: grabbing; }
 .mark { width: 24px; height: 24px; object-fit: contain; pointer-events: none; }
-h1 { margin: 0; flex: 1; font-size: 16px; line-height: 1.25; font-weight: 400; letter-spacing: -.2px; }
+h1 { margin: 0; flex: 1; font-size: var(--native-section-size); line-height: 1.25; font-weight: var(--native-weight-semibold); letter-spacing: -.2px; }
 .title-actions { position: relative; display: flex; gap: 7px; }
 .icon {
   display: grid;
@@ -40,7 +40,7 @@ h1 { margin: 0; flex: 1; font-size: 16px; line-height: 1.25; font-weight: 400; l
   place-items: center;
   padding: 0;
   border: 1px solid var(--native-edge);
-  border-radius: 6px;
+  border-radius: var(--native-control-radius);
   background: transparent;
 }
 .icon:hover, .icon[aria-expanded=true] { background: var(--native-paper); }
@@ -55,7 +55,7 @@ h1 { margin: 0; flex: 1; font-size: 16px; line-height: 1.25; font-weight: 400; l
 .tools { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: start; padding: 5px 17px 9px; }
 .search {
   height: 32px; display: flex; align-items: center; gap: 11px; padding: 0 12px;
-  border: 1px solid var(--edge); border-radius: 6px;
+  border: 1px solid var(--edge); border-radius: var(--native-control-radius);
   background: var(--native-paper); 
 }
 .search:focus-within { border-color: var(--native-muted);  }
@@ -67,7 +67,7 @@ input::-webkit-search-cancel-button { opacity: .73; cursor: pointer; }
 .filter { position: relative; z-index: 3; }
 #filter {
   height: 32px; display: flex; align-items: center; justify-content: center; gap: 9px;
-  white-space: nowrap; padding: 0 13px; min-width: 108px; border-radius: 6px;
+  white-space: nowrap; padding: 0 13px; min-width: 108px; border-radius: var(--native-control-radius);
   border: 1px solid var(--edge); background: var(--native-paper);
   
   font-size: 13px; font-weight: 400;
@@ -76,7 +76,7 @@ input::-webkit-search-cancel-button { opacity: .73; cursor: pointer; }
 .chevron { width: 7px; height: 7px; border-right: 1.6px solid currentColor; border-bottom: 1.6px solid currentColor; transform: rotate(45deg); margin: -3px 1px 0 0; }
 .popover {
   position: absolute; right: 0; padding: 5px;
-  border: 1px solid var(--native-edge); border-radius: 6px;
+  border: 1px solid var(--native-edge); border-radius: var(--native-control-radius);
   background: var(--native-raised); 
   
 }
@@ -95,7 +95,7 @@ input::-webkit-search-cancel-button { opacity: .73; cursor: pointer; }
 #updateOption[aria-disabled=true], #updateBadge:disabled { cursor: wait; }
 .menu-divider { height: 1px; margin: 4px 8px; background: var(--line); }
 .switch {
-  position: relative; width: 30px; height: 17px; border-radius: 6px;
+  position: relative; width: 30px; height: 17px; border-radius: var(--native-control-radius);
   background: var(--native-muted); 
 }
 .switch::after {
@@ -106,7 +106,7 @@ input::-webkit-search-cancel-button { opacity: .73; cursor: pointer; }
 [aria-checked=true] .switch::after { left: 15px; }
 dialog {
   width: min(320px, calc(100vw - 42px)); padding: 20px; color: inherit;
-  border: 1px solid var(--edge); border-radius: 6px; background: var(--native-paper);
+  border: 1px solid var(--edge); border-radius: var(--native-control-radius); background: var(--native-paper);
   
 }
 dialog::backdrop { background: var(--native-edge); }
@@ -114,7 +114,7 @@ dialog h2 { margin: 0; font-size: 17px; font-weight: 400; }
 dialog p { margin: 8px 0 18px; color: var(--secondary); font-size: 13px; }
 dialog form { display: flex; justify-content: flex-end; gap: 8px; }
 dialog button {
-  min-height: 34px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 6px;
+  min-height: 34px; padding: 0 12px; border: 1px solid var(--edge); border-radius: var(--native-control-radius);
   background: var(--native-paper); font-size: 13px; font-weight: 400;
 }
 dialog button[value=clear] { background: var(--native-ink); color: var(--native-paper); }
@@ -125,7 +125,7 @@ dialog button[value=clear]:focus-visible { outline-color: var(--native-paper); }
 .entries { display: flex; flex-direction: column; gap: 2px; }
 .entry {
   position: relative; display: grid; grid-template-columns: minmax(0,1fr) 36px; align-items: center;
-  height: 56px; flex: 0 0 56px; min-width: 0; border-radius: 6px;
+  height: 56px; flex: 0 0 56px; min-width: 0; border-radius: var(--native-control-radius);
   border: 1px solid var(--native-edge); background: var(--native-paper);
   
 }
@@ -133,7 +133,7 @@ dialog button[value=clear]:focus-visible { outline-color: var(--native-paper); }
 .pick {
   display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 10px;
   min-width: 0; height: 100%; text-align: left; padding: 9px 5px 9px 11px;
-  border-radius: 6px; border: 0; background: transparent;
+  border-radius: var(--native-control-radius); border: 0; background: transparent;
 }
 .row-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .row-title {
@@ -148,7 +148,7 @@ dialog button[value=clear]:focus-visible { outline-color: var(--native-paper); }
 .row-more { width: 29px; height: 30px; border: 0; color: var(--native-ink); background: transparent; }
 .row-more:hover { background: var(--native-edge); }
 .rail { position: absolute; top: 4px; right: 1px; width: 11px; bottom: 4px; touch-action: none; }
-.rail::before, .rail i { position: absolute; left: 4px; width: 4px; border-radius: 8px; }
+.rail::before, .rail i { position: absolute; left: 4px; width: 4px; border-radius: var(--native-popup-radius); }
 .rail::before { content: ""; top: 0; bottom: 0; background: var(--native-edge); }
 .rail i { top: 0; background: var(--native-edge); will-change: transform; }
 .rail:hover i, .rail[data-drag] i { background: var(--native-edge); }
@@ -162,7 +162,7 @@ footer {
 footer span { overflow: hidden; text-overflow: ellipsis; }
 #updateBadge {
   max-width: 100%; padding: 4px 8px; border: 1px solid var(--edge);
-  border-radius: 6px; background: var(--native-paper); font: inherit;
+  border-radius: var(--native-control-radius); background: var(--native-paper); font: inherit;
 }
 #updateBadge:hover:not(:disabled) { background: var(--native-paper); }
 kbd {

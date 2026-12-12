@@ -1001,8 +1001,7 @@ impl App {
                 activate(self.hwnd);
                 item(1, "Открыть историю", false);
                 if let Ok(c) = native_contracts::runtime::Catalog::current() {
-                    if c.enabled("native.clip")
-                        && c.resolve("native.srez", Some("srez.capture.open")).is_ok()
+                    if c.can_signal("native.clip", "native.srez", "srez.capture.open")
                     {
                         item(7, "Сделать снимок в Срезе", false);
                     }
