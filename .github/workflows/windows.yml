@@ -5,18 +5,20 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Compile resources and check scripts
+      - name: Compile resources
         run: |
-          node --check ui/script.js
-          node --check ui/probe.js
           $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           Push-Location assets
           & $rc.FullName /nologo /fo buffer.res buffer.rc
           if ($LASTEXITCODE) {exit $LASTEXITCODE}
           Pop-Location
+      - name: Check native UI dependencies
+        run: |
+          $desktop = cargo tree --locked -e normal
+          if ($LASTEXITCODE -or !($desktop -match 'gpui v0\.3') -or ($desktop -match '(wry|webview2-com) v')) { throw 'Expected GPUI desktop dependencies' }
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Build and verify setup
@@ -38,16 +40,25 @@ jobs:
         with:
           name: clip-setup-windows-x64
           path: dist/
-      - name: Real WebView history, search and keyboard
+      - name: Exercise GPUI preview with isolated sample data
         run: |
-          python -m pip install Pillow
-          python web_smoke.py target/release/rust-clipboard.exe previews
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: clip-preview
-          path: |
-            previews/preview.png
-            previews/settings.png
-            previews/corners.png
-            previews/*.json
+          $app = Start-Process target/release/rust-clipboard.exe -ArgumentList '--preview' -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 250
+              $app.Refresh()
+              if ($app.HasExited) { throw 'Clip terminated before opening' }
+            } until ($app.MainWindowHandle -or (Get-Date) -ge $deadline)
+            if (!$app.Responding -or !$app.MainWindowHandle) { throw 'GPUI panel is not visible' }
+            $shell = New-Object -ComObject WScript.Shell
+            if (!$shell.AppActivate($app.Id)) { throw 'Could not focus sample panel' }
+            $shell.SendKeys('native')
+            Start-Sleep -Milliseconds 300
+            $shell.SendKeys('^a{BACKSPACE}{DOWN}{UP}{ESC}')
+            Start-Sleep -Milliseconds 500
+            $app.Refresh()
+            if ($app.HasExited -or $app.MainWindowHandle) { throw 'Escape should hide Clip and keep the process alive' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }

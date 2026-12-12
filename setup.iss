@@ -2,7 +2,7 @@
 [Setup]
 AppId=Buffer.Clipboard
 AppName=Clip
-AppVersion=0.8.0
+AppVersion=0.9.0
 AppPublisher=native.
 DefaultDirName={localappdata}\Programs\Buffer
 DefaultGroupName=Clip
@@ -16,7 +16,7 @@ WizardSmallImageFile=assets\setup-mark.bmp
 SetupIconFile=assets\buffer.ico
 UninstallDisplayIcon={app}\buffer.ico
 OutputDir=dist
-OutputBaseFilename=Clip-Setup-0.8.0
+OutputBaseFilename=Clip-Setup-0.9.0
 Compression=lzma2
 SolidCompression=yes
 
@@ -24,9 +24,7 @@ SolidCompression=yes
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Files]
-#if FileExists("target\release\WebView2Loader.dll")
-Source: "target\release\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
-#endif
+Source: "vendor\native-desktop\LICENSE"; DestDir: "{app}"; DestName: "gpui-apache.txt"; Flags: ignoreversion
 Source: "target\release\rust-clipboard.exe"; DestDir: "{app}"; DestName: "Buffer.exe"; Flags: ignoreversion
 Source: "assets\buffer.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\Inter-OFL.txt"; DestDir: "{app}"; DestName: "Inter-LICENSE.txt"; Flags: ignoreversion
