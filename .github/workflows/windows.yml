@@ -1,0 +1,52 @@
+name: Clip
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile resources and check scripts
+        run: |
+          node --check ui/script.js
+          node --check ui/probe.js
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          Push-Location assets
+          & $rc.FullName /nologo /fo buffer.res buffer.rc
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          Pop-Location
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Build and verify setup
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = "$env:RUNNER_TEMP\Clip test"
+          $setup = (Get-ChildItem dist/*.exe)[0]
+          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /NORESTART /DIR=`"$dir`"" -PassThru -Wait
+          if ($p.ExitCode -or !(Test-Path "$dir\Buffer.exe")) { throw 'installation failed' }
+          if ((Get-Content "$env:LOCALAPPDATA\native\components\native.clip.path" -Raw) -ne "$dir\Buffer.exe") {throw 'registration failed'}
+          Set-Content -Path "$dir\user.txt" -Value keep
+          $p = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -PassThru -Wait
+          if ($p.ExitCode -or (Test-Path "$dir\Buffer.exe") -or !(Test-Path "$dir\user.txt")) { throw 'uninstall failed' }
+          (Get-FileHash $setup.FullName).Hash | Set-Content dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+      - name: Real WebView history, search and keyboard
+        run: |
+          python -m pip install Pillow
+          python web_smoke.py target/release/rust-clipboard.exe previews
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clip-preview
+          path: |
+            previews/preview.png
+            previews/settings.png
+            previews/*.json
