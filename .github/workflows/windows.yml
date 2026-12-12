@@ -46,23 +46,40 @@ jobs:
           path: dist/
       - name: Exercise GPUI preview with isolated sample data
         run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ClipWindow {
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+          }
+          '@
           $app = Start-Process target/release/rust-clipboard.exe -ArgumentList '--preview' -PassThru
           try {
             $deadline = (Get-Date).AddSeconds(30)
             do {
-              Start-Sleep -Milliseconds 250
+              Start-Sleep -Milliseconds 200
               $app.Refresh()
-              if ($app.HasExited) { throw 'Clip terminated before opening' }
-            } until ($app.MainWindowHandle -or (Get-Date) -ge $deadline)
-            if (!$app.Responding -or !$app.MainWindowHandle) { throw 'GPUI panel is not visible' }
+              if ($app.HasExited) { throw "Clip exited before opening ($($app.ExitCode))" }
+              $panel = $app.MainWindowHandle
+            } until ([ClipWindow]::IsWindowVisible($panel) -or (Get-Date) -ge $deadline)
+            if (!$app.Responding -or ![ClipWindow]::IsWindowVisible($panel)) { throw 'GPUI panel is not visible' }
             $shell = New-Object -ComObject WScript.Shell
-            if (!$shell.AppActivate($app.Id)) { throw 'Could not focus sample panel' }
+            if (![bool]$shell.AppActivate($app.Id)) { throw 'Could not focus sample panel' }
+            Start-Sleep -Milliseconds 700
+            if ([ClipWindow]::GetForegroundWindow() -ne $panel) { throw 'Clip lost focus before typing' }
             $shell.SendKeys('native')
-            Start-Sleep -Milliseconds 300
-            $shell.SendKeys('^a{BACKSPACE}{DOWN}{UP}{ESC}')
-            Start-Sleep -Milliseconds 500
-            $app.Refresh()
-            if ($app.HasExited -or $app.MainWindowHandle) { throw 'Escape should hide Clip and keep the process alive' }
+            Start-Sleep -Milliseconds 350
+            $shell.SendKeys('^a{BACKSPACE}{DOWN}{UP}')
+            Start-Sleep -Milliseconds 350
+            if ([ClipWindow]::GetForegroundWindow() -ne $panel) { throw 'Clip lost focus before Escape' }
+            $shell.SendKeys('{ESC}')
+            $deadline = (Get-Date).AddSeconds(8)
+            while ([ClipWindow]::IsWindowVisible($panel) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 100
+            }
+            if ($app.HasExited) { throw "Escape terminated Clip ($($app.ExitCode))" }
+            if ([ClipWindow]::IsWindowVisible($panel)) { throw 'Escape left the original Clip window visible' }
           } finally {
             if (!$app.HasExited) { $app.Kill() }
           }
