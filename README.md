@@ -5,11 +5,11 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="media/logo-dark.svg"><img src="media/logo-light.svg" width="24" height="24" alt=""></picture> Скопировал ссылку, потом картинку, потом файл? Открой историю с клавиатуры, найди нужное и вставь.
 
-## Clip 0.9.0 · предварительная сборка
+## Clip 0.9.1 · предварительная сборка
 
-**[Скачать Clip 0.9.0 Preview для Windows 11 x64](https://github.com/native-rs/clip/releases/download/v0.9.0/Clip-Preview-Setup-0.9.0-x64.exe)** · [SHA-256](https://github.com/native-rs/clip/releases/download/v0.9.0/Clip-Preview-Setup-0.9.0-x64.exe.sha256) · [Все выпуски](https://github.com/native-rs/clip/releases)
+**[Скачать Clip 0.9.1 Preview для Windows 11 x64](https://github.com/native-rs/clip/releases/download/v0.9.1/Clip-Preview-Setup-0.9.1-x64.exe)** · [SHA-256](https://github.com/native-rs/clip/releases/download/v0.9.1/Clip-Preview-Setup-0.9.1-x64.exe.sha256) · [Все выпуски](https://github.com/native-rs/clip/releases)
 
-Вызови историю через Win + V или Ctrl + Alt + V. Найди текст, снимок или файл, закрепи важное и вставь запись. Нажми «Закрепить» у строки и выбери «Важное» в фильтре. В настройках можно приостановить сохранение новых записей. В шапке появится кнопка снимка, если установлен Срез и разрешена связь. При захвате окно Clip скрывается.
+Вызови историю через Win + V или Ctrl + Alt + V. Найди текст, снимок или файл, закрепи важное и вставь запись. Нажми на булавку справа от записи и выбери «Важное» в фильтре. В настройках можно приостановить сохранение новых записей. В шапке появится кнопка снимка, если установлен Срез и разрешена связь. При захвате окно Clip скрывается.
 
 Из меню в трее можно запустить Срез или открыть Hub, если они установлены и связаны.
 
