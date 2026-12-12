@@ -17,12 +17,9 @@ use std::time::Instant;
 use windows_sys::{
     Win32::{
         Foundation::*,
-        Graphics::{Dwm::*, Gdi::*},
+        Graphics::Gdi::*,
         System::{DataExchange::*, LibraryLoader::*, Registry::*, Threading::*},
-        UI::{
-            Controls::MARGINS, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*,
-            WindowsAndMessaging::*,
-        },
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
     w,
 };
@@ -121,8 +118,7 @@ pub fn run() {
         };
         RegisterClassW(&spec);
         let hwnd = CreateWindowExW(
-            // Let DWM composite the acrylic directly below the WebView surface.
-            WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+            WS_EX_TOOLWINDOW,
             class,
             w!("Clip · История буфера"),
             WS_POPUP | WS_BORDER | WS_CLIPCHILDREN,
@@ -147,7 +143,7 @@ pub fn run() {
             }
             return;
         }
-        let acrylic = apply_backdrop(hwnd);
+
         let panel = match panel::Panel::new(hwnd, demo) {
             Ok(panel) => panel,
             Err(error) => {
@@ -165,7 +161,7 @@ pub fn run() {
                 return;
             }
         };
-        let mut app = App::new(hwnd, icon, demo, panel, acrylic);
+        let mut app = App::new(hwnd, icon, demo, panel);
         if !demo {
             app.paused = pause.unwrap_or(false);
             app.listen = AddClipboardFormatListener(hwnd) != 0;
@@ -210,81 +206,6 @@ pub fn run() {
         if !mutex.is_null() {
             CloseHandle(mutex);
         }
-    }
-}
-
-fn apply_backdrop(hwnd: HWND) -> bool {
-    #[repr(C)]
-    struct AccentPolicy {
-        state: i32,
-        flags: u32,
-        color: u32,
-        animation: u32,
-    }
-
-    #[repr(C)]
-    struct CompositionAttribute {
-        attribute: i32,
-        data: *mut std::ffi::c_void,
-        size: usize,
-    }
-
-    let margins = MARGINS {
-        cxLeftWidth: -1,
-        cxRightWidth: -1,
-        cyTopHeight: -1,
-        cyBottomHeight: -1,
-    };
-    let backdrop = DWMSBT_NONE;
-    let light: i32 = 0;
-    let round = DWMWCP_ROUND;
-    let border: u32 = DWMWA_COLOR_NONE;
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-            (&light as *const i32).cast(),
-            4,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            (&round as *const i32).cast(),
-            4,
-        );
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR as u32,
-            (&border as *const u32).cast(),
-            4,
-        );
-        DwmExtendFrameIntoClientArea(hwnd, &margins);
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE as u32,
-            (&backdrop as *const i32).cast(),
-            4,
-        );
-        let Some(address) = GetProcAddress(
-            GetModuleHandleW(w!("user32.dll")),
-            c"SetWindowCompositionAttribute".as_ptr().cast(),
-        ) else {
-            return false;
-        };
-        let set_attribute: unsafe extern "system" fn(HWND, *mut CompositionAttribute) -> i32 =
-            std::mem::transmute(address);
-        let mut policy = AccentPolicy {
-            state: 4, // Acrylic blur behind
-            flags: 0,
-            color: 0x45f8f8f8,
-            animation: 0,
-        };
-        let mut data = CompositionAttribute {
-            attribute: 19, // Accent policy
-            data: (&mut policy as *mut AccentPolicy).cast(),
-            size: size_of::<AccentPolicy>(),
-        };
-        set_attribute(hwnd, &mut data) != 0
     }
 }
 
@@ -386,7 +307,6 @@ struct App {
     web: Option<panel::Panel>,
     web_ready: bool,
     open_requested: bool,
-    acrylic: bool,
     history: History,
     writer: Option<store::Writer>,
     formats: clip::Formats,
@@ -416,7 +336,7 @@ struct App {
 }
 
 impl App {
-    fn new(hwnd: HWND, icon: HICON, demo: bool, web: panel::Panel, acrylic: bool) -> Self {
+    fn new(hwnd: HWND, icon: HICON, demo: bool, web: panel::Panel) -> Self {
         let path = store::directory().join("history.dat");
         let data = if demo {
             Ok(example_history())
@@ -437,7 +357,6 @@ impl App {
             web: Some(web),
             web_ready: false,
             open_requested: false,
-            acrylic,
             history: data.unwrap_or_default(),
             writer,
             formats: clip::Formats::register(),
@@ -601,11 +520,6 @@ impl App {
         match cmd {
             Ready => {
                 self.web_ready = true;
-                if !self.acrylic {
-                    if let Some(web) = &self.web {
-                        web.execute("document.documentElement.style.backgroundColor='#f1f2f5'");
-                    }
-                }
                 if self.open_requested {
                     self.show();
                 } else if let Some(web) = &self.web {
@@ -738,6 +652,12 @@ impl App {
             let width = self.p(WIDTH);
             let height = self.p(HEIGHT);
             SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+            // Clip both the WebView and the top-level surface on systems without DWM rounding.
+            let diameter = self.p(16);
+            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+            if !region.is_null() && SetWindowRgn(self.hwnd, region, 1) == 0 {
+                DeleteObject(region);
+            }
         }
         if let Some(web) = &self.web {
             web.resize(self.hwnd);

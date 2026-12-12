@@ -49,4 +49,5 @@ jobs:
           path: |
             previews/preview.png
             previews/settings.png
+            previews/corners.png
             previews/*.json

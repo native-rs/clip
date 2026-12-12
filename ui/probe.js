@@ -41,7 +41,8 @@
         if (viewport.scrollTop >= 229) break;
       }
       require(samples.every((value,i) => !i || samples[i-1] <= value), "wheel moved backwards");
-      require(new Set(samples).size >= 5 && samples.at(-1) >= 225, "wheel did not animate to the target");
+      if (noMotion.matches) require(samples[0] >= 225, "reduced motion was ignored");
+      else require(new Set(samples).size >= 5 && samples.at(-1) >= 225, "wheel did not animate to the target");
       require(thumb.style.height === sizeBefore, "the thumb changed size while scrolling");
       times.sort((a,b)=>a-b);
       send({action:"probe",result:{ok:true,count,positions:new Set(samples).size,thumb:sizeBefore,p95:times[Math.ceil(times.length*.95)-1],max:times.at(-1)}});

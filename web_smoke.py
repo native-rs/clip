@@ -82,8 +82,8 @@ def scene(stress):
                     for px,py in ((10,10),(proof.width-11,10),(10,proof.height-11),(proof.width-11,proof.height-11)):
                         corners.append(max(proof.getpixel((px,py))))
                 canvas.delete(item)
-            delta=min(light-dark for dark,light in zip(*levels))
-            assert max(corners) <= 25, f"Acrylic leaked into corners: {corners}"
+            delta=max(abs(light-dark) for dark,light in zip(*levels))
+            assert max(corners) <= 25, f"Window leaked into corners: {corners}"
             assert abs(delta) < 10, f"History must have an opaque backdrop: {levels}"
             capture.save(stage/"preview.png")
             root.update()
