@@ -1,0 +1,11 @@
+{
+  "id": "native.clip",
+  "name": "Clip",
+  "version": "0.0.0",
+  "summary": "История буфера обмена",
+  "exe": "Buffer.exe",
+  "dir": "native\\Clip Preview",
+  "arp": "native.Clip.Preview_is1",
+  "display": "Clip Preview",
+  "register": ["--native-register"]
+}
