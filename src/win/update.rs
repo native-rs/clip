@@ -78,12 +78,10 @@ pub struct Updater {
     directory: PathBuf,
     input: Sender<Event>,
     output: Receiver<Event>,
-    announced: Option<Version>,
 }
 
 pub enum Outcome {
     Changed,
-    Available(String),
     Installing,
 }
 
@@ -96,7 +94,6 @@ impl Updater {
             directory: data.join("updates"),
             input,
             output,
-            announced: None,
         }
     }
 
@@ -160,12 +157,7 @@ impl Updater {
         let outcome = match self.output.try_recv().ok()? {
             Event::Checked(result) => match result {
                 Ok(Some(package)) => {
-                    let version = package.version.clone();
                     self.phase = Phase::Available(package);
-                    if self.announced.as_ref() != Some(&version) {
-                        self.announced = Some(version.clone());
-                        return Some(Outcome::Available(version.to_string()));
-                    }
                     Outcome::Changed
                 }
                 Ok(None) => {

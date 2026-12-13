@@ -29,7 +29,6 @@ const DEMO: *const u16 = w!("Buffer.Clipboard.Preview");
 const SREZ_REVISION: u32 = WM_APP + 51;
 const SET_PAUSE: u32 = WM_APP + 52;
 const OPEN: u32 = WM_APP + 1;
-const TRAY: u32 = WM_APP + 2;
 const SAVED: u32 = WM_APP + 3;
 const EXIT: u32 = WM_APP + 4;
 const READY: u32 = WM_APP + 5;
@@ -154,7 +153,7 @@ pub fn run() {
                 let hwnd = target as HWND;
                 let (panel, send, updates) = panel::Panel::new(target);
                 SetWindowSubclass(hwnd, Some(subclass), 1, 0);
-                let mut app = App::new(hwnd, icon, demo, panel);
+                let mut app = App::new(hwnd, demo, panel);
                 if !demo {
                     app.paused = pause.unwrap_or(false);
                     app.listen = AddClipboardFormatListener(hwnd) != 0;
@@ -173,7 +172,6 @@ pub fn run() {
                     if app.win_v {
                         app.hook = enable_hook(hwnd);
                     }
-                    app.tray(NIM_ADD);
                 }
                 APP.with(|state| *state.borrow_mut() = Some(app));
                 if !demo {
@@ -303,7 +301,6 @@ struct Restore {
 }
 struct App {
     hwnd: HWND,
-    icon: HICON,
     old_focus: HWND,
     ui: Option<panel::Panel>,
     history: History,
@@ -327,7 +324,6 @@ struct App {
     sequence: u32,
     clip_retries: u8,
     pending: Option<Restore>,
-    taskbar_message: u32,
     disk_error: bool,
     demo: bool,
     status: &'static str,
@@ -335,7 +331,7 @@ struct App {
 }
 
 impl App {
-    fn new(hwnd: HWND, icon: HICON, demo: bool, ui: panel::Panel) -> Self {
+    fn new(hwnd: HWND, demo: bool, ui: panel::Panel) -> Self {
         let path = store::directory().join("history.dat");
         let data = if demo {
             Ok(example_history())
@@ -351,7 +347,6 @@ impl App {
         });
         Self {
             hwnd,
-            icon,
             old_focus: null_mut(),
             ui: Some(ui),
             history: data.unwrap_or_default(),
@@ -377,7 +372,6 @@ impl App {
             sequence: 0,
             clip_retries: 0,
             pending: None,
-            taskbar_message: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
             disk_error,
             demo,
             status: "",
@@ -411,9 +405,6 @@ impl App {
                     self.disk_error = wp == 0;
                     self.redraw();
                 }
-                TRAY if lp as u32 == WM_LBUTTONUP => self.show(),
-                TRAY if lp as u32 == NIN_BALLOONUSERCLICK => self.show(),
-                TRAY if lp as u32 == WM_RBUTTONUP => self.menu(None, true, None),
                 UPDATE_CHECK | WM_TIMER if msg == UPDATE_CHECK || wp == UPDATE_TIMER => {
                     if !self.demo {
                         self.updater.check();
@@ -423,7 +414,6 @@ impl App {
                 UPDATE_EVENT => {
                     while let Some(outcome) = self.updater.next(autostarts()) {
                         match outcome {
-                            update::Outcome::Available(version) => self.notify_update(&version),
                             update::Outcome::Installing => {
                                 PostMessageW(self.hwnd, EXIT, 0, 0);
                             }
@@ -487,7 +477,6 @@ impl App {
                     PostMessageW(self.hwnd, DISMISS, 0, 0);
                 }
                 WM_CLOSE => self.hide(true),
-                _ if msg == self.taskbar_message && msg != 0 && !self.demo => self.tray(NIM_ADD),
                 _ => return None,
             }
         }
@@ -512,7 +501,7 @@ impl App {
                 unsafe {
                     ClientToScreen(self.hwnd, &mut point);
                 }
-                self.menu(Some(id), false, Some(point));
+                self.menu(Some(id), Some(point));
             }
             TogglePin { id } if self.visible() && self.entry(id).is_some() => self.toggle_pin(id),
             Capture if self.visible() && !self.demo => {
@@ -984,7 +973,7 @@ impl App {
         }
     }
 
-    fn menu(&mut self, entry: Option<u64>, tray: bool, at: Option<POINT>) {
+    fn menu(&mut self, entry: Option<u64>, at: Option<POINT>) {
         unsafe {
             let menu = CreatePopupMenu();
             let item = |id: u16, label: &str, checked: bool| {
@@ -1001,20 +990,6 @@ impl App {
             });
             if at.is_none() {
                 ClientToScreen(self.hwnd, &mut here);
-            }
-            if tray {
-                GetCursorPos(&mut here);
-                activate(self.hwnd);
-                item(1, "Открыть историю", false);
-                if let Ok(c) = native_contracts::runtime::Catalog::current() {
-                    if c.can_signal("native.clip", "native.srez", "srez.capture.open") {
-                        item(7, "Сделать снимок в Срезе", false);
-                    }
-                    if c.enabled("native.clip") && c.resolve("native.hub", None).is_ok() {
-                        item(8, "Открыть Hub", false);
-                    }
-                }
-                AppendMenuW(menu, MF_SEPARATOR, 0, null());
             }
             if let Some(record) = entry.and_then(|id| self.entry(id)) {
                 if record.payload.format(Kind::Text).is_some() {
@@ -1058,7 +1033,6 @@ impl App {
             );
             DestroyMenu(menu);
             match action {
-                1 => self.show(),
                 2 => self.change_setting(panel::Setting::WinV),
                 3 => self.change_setting(panel::Setting::Startup),
                 4 => self.change_setting(panel::Setting::Pause),
@@ -1072,7 +1046,6 @@ impl App {
                     self.change_setting(panel::Setting::Clear);
                 }
                 6 => self.change_setting(panel::Setting::Exit),
-                7 | 8 => Self::launch_peer(action == 7),
                 20 => {
                     if let Some(id) = entry {
                         self.start_copy(id, true, false);
@@ -1107,45 +1080,7 @@ impl App {
         }
     }
 
-    fn tray(&self, action: u32) {
-        if self.demo || std::env::var_os("BUFFER_TEST_DIR").is_some() {
-            return;
-        }
-        let mut data: NOTIFYICONDATAW = unsafe { zeroed() };
-        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        data.hWnd = self.hwnd;
-        data.uID = 1;
-        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        data.uCallbackMessage = TRAY;
-        data.hIcon = self.icon;
-        let name = wide("Clip · История буфера");
-        data.szTip[..name.len()].copy_from_slice(&name);
-        unsafe {
-            Shell_NotifyIconW(action, &data);
-        }
-    }
-
-    fn notify_update(&self, version: &str) {
-        if self.demo {
-            return;
-        }
-        let mut data: NOTIFYICONDATAW = unsafe { zeroed() };
-        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        data.hWnd = self.hwnd;
-        data.uID = 1;
-        data.uFlags = NIF_INFO;
-        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
-        let title = wide(&format!("Доступен Clip {version}"));
-        let body = wide("Открой Clip, чтобы установить обновление.");
-        data.szInfoTitle[..title.len()].copy_from_slice(&title);
-        data.szInfo[..body.len()].copy_from_slice(&body);
-        unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, &data);
-        }
-    }
-
     fn shutdown(&mut self) {
-        self.tray(NIM_DELETE);
         self.writer.take();
         unsafe {
             if !self.hook.is_null() {
