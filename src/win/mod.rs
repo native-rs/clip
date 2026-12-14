@@ -42,7 +42,7 @@ const COPY_RETRY: usize = 3;
 const UPDATE_TIMER: usize = 4;
 const OPEN_KEY: i32 = 1;
 const NEXT_KEY: i32 = 2;
-const WIDTH: i32 = 440;
+const WIDTH: i32 = 476;
 const HEIGHT: i32 = 532;
 
 thread_local! {
