@@ -160,7 +160,9 @@ impl ClipView {
             }
         }
         let request = json!(ids);
-        if !ids.is_empty() && self.requested != request {
+        if ids.is_empty() {
+            self.requested = Value::Null;
+        } else if self.requested != request {
             self.requested = request;
             (self.send)(json!({"action":"previews","ids":ids}));
         }

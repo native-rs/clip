@@ -120,7 +120,7 @@ struct ListState {
     /// Where a Shift selection started.
     anchor: usize,
     /// The open row menu: the row, and the pointer position unless opened by the keyboard.
-    menu: Option<(usize, Option<Point<Pixels>>)>,
+    menu: Option<(usize, SharedString, Option<Point<Pixels>>)>,
 }
 
 /// A list of rows. It is one Tab stop: ↑ ↓ Home End PageUp PageDown move, Shift extends,
@@ -247,7 +247,7 @@ impl RenderOnce for List {
                 s.focus.clone(),
                 s.scroll.clone(),
                 s.cursor.min(len - 1),
-                s.menu,
+                s.menu.clone(),
                 s.room,
             )
         };
@@ -581,6 +581,7 @@ impl RenderOnce for List {
                         },
                     );
                     if has_menu {
+                        let row_title = row.title.clone();
                         element = element.on_mouse_down(
                             MouseButton::Right,
                             move |event: &MouseDownEvent, window, cx| {
@@ -590,7 +591,8 @@ impl RenderOnce for List {
                                 }
                                 state.update(cx, |s, cx| {
                                     s.cursor = index;
-                                    s.menu = Some((index, Some(event.position)));
+                                    s.menu =
+                                        Some((index, row_title.clone(), Some(event.position)));
                                     cx.notify();
                                 });
                             },
@@ -634,7 +636,11 @@ impl RenderOnce for List {
             .size_full()
         };
 
-        let menu = open_menu.zip(menu_for).map(|((row, position), items)| {
+        let menu = open_menu.zip(menu_for).and_then(|((row, title, position), items)| {
+            if rows.get(row).is_none_or(|r| r.title != title) {
+                state.update(cx, |s, _| s.menu = None);
+                return None;
+            }
             let state = state.clone();
             let menu = Menu::new("row-menu", items(row)).on_close(move |_: &MenuClose, _, cx| {
                 state.update(cx, |s, cx| {
@@ -642,7 +648,7 @@ impl RenderOnce for List {
                     cx.notify();
                 })
             });
-            match position {
+            Some(match position {
                 Some(position) => menu.at(position).into_any_element(),
                 // From the keyboard the menu opens at the list's top left, inside the row area.
                 None => div()
@@ -651,7 +657,7 @@ impl RenderOnce for List {
                     .top(dip(m.gap_xl))
                     .child(menu)
                     .into_any_element(),
-            }
+            })
         });
 
         let (on_open, on_select, has_menu) = (self.on_open, self.on_select, self.menu.is_some());
@@ -709,8 +715,9 @@ impl RenderOnce for List {
                         on_select(&Vec::new(), window, cx);
                     }
                 } else if has_menu && (key == "menu" || (key == "f10" && mods.shift)) {
+                    let row_title = rows.get(cursor).map(|r| r.title.clone()).unwrap_or_default();
                     state.update(cx, |s, cx| {
-                        s.menu = Some((cursor, None));
+                        s.menu = Some((cursor, row_title, None));
                         cx.notify();
                     });
                 } else if let Some(typed) = event
