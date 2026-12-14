@@ -1,4 +1,4 @@
-use crate::desktop::{SendAction, Updates};
+use crate::ui::{SendAction, Updates};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::mpsc::{self, Receiver};

@@ -17,7 +17,7 @@ use std::time::Instant;
 use windows_sys::{
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
+        Graphics::{Dwm::*, Gdi::*},
         System::{DataExchange::*, LibraryLoader::*, Registry::*, Threading::*},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -143,12 +143,10 @@ pub fn run() {
         }
 
         let proxy = hwnd;
-        crate::desktop::open(
+        crate::ui::open(
             "Clip",
             (WIDTH as f32, HEIGHT as f32),
             (310., 330.),
-            true,
-            "Поиск по истории",
             Box::new(move |target| {
                 let hwnd = target as HWND;
                 let (panel, send, updates) = panel::Panel::new(target);
@@ -619,11 +617,20 @@ impl App {
                 height = height.min(info.rcWork.bottom - info.rcWork.top);
             }
             SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
-            // Clip the GPUI surface on systems without DWM rounding.
-            let diameter = self.p(16);
-            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
-            if !region.is_null() && SetWindowRgn(self.hwnd, region, 1) == 0 {
-                DeleteObject(region);
+            let pref: u32 = DWMWCP_ROUND as u32;
+            let rounded = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&pref as *const u32).cast(),
+                size_of::<u32>() as u32,
+            ) == 0;
+            if !rounded {
+                // Fallback on Windows 10 / Server where DWM window corner rounding is unavailable.
+                let diameter = self.p(16);
+                let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+                if !region.is_null() && SetWindowRgn(self.hwnd, region, 1) == 0 {
+                    DeleteObject(region);
+                }
             }
         }
     }

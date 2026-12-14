@@ -1,8 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
-#[path = "../vendor/native-desktop/mod.rs"]
-mod desktop;
+mod ui;
 #[cfg(windows)]
 mod win;
 
@@ -23,6 +22,3 @@ fn main() {
 fn main() {
     eprintln!("Clip runs on Windows.");
 }
-
-#[cfg(windows)]
-mod surface;
