@@ -6,7 +6,7 @@ use gpui::{prelude::*, *};
 use native_ui::{
     Icon, Profile, ThemeMode,
     gpui_kit::{
-        Button, IconButton, InputEvent, InputState, List, ListRow, NativeTheme, Scroll,
+        Button, IconButton, InputEvent, InputState, List, ListRow, MenuItem, NativeTheme, Scroll,
         SettingsGroup, SettingsRow, Switch, Tab, Tabs, TextField, dip, gpui_rgb, icon_in, init,
     },
 };
@@ -136,17 +136,31 @@ impl ClipView {
     }
 
     fn request_thumbnails(&mut self) {
-        let ids: Vec<u64> = self.data["paint"]["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .take(24)
+        let Some(rows) = self.data["paint"]["rows"].as_array() else {
+            return;
+        };
+        let all_images: Vec<u64> = rows
+            .iter()
             .filter(|r| r["kind"] == "image")
             .filter_map(|r| r["id"].as_u64())
             .collect();
-        self.previews.retain(|id, _| ids.contains(id));
+        self.previews.retain(|id, _| all_images.contains(id));
+        let start = self.selected.saturating_sub(4).min(rows.len());
+        let mut ids = Vec::new();
+        for row in rows.iter().skip(start).chain(rows.iter().take(start)) {
+            if row["kind"] == "image" {
+                if let Some(id) = row["id"].as_u64() {
+                    if !self.previews.contains_key(&id) {
+                        ids.push(id);
+                        if ids.len() >= 12 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         let request = json!(ids);
-        if self.requested != request {
+        if !ids.is_empty() && self.requested != request {
             self.requested = request;
             (self.send)(json!({"action":"previews","ids":ids}));
         }
@@ -239,6 +253,7 @@ impl ClipView {
             return;
         }
         self.selected = (self.selected as isize + delta).clamp(0, len as isize - 1) as usize;
+        self.request_thumbnails();
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -425,14 +440,27 @@ impl ClipView {
         } else {
             "Ничего не найдено"
         };
+        let ids_menu = ids_open.clone();
+        let pinned_flags: Arc<Vec<bool>> = Arc::new(
+            self.data["paint"]["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| r["pinned"] == true)
+                .collect(),
+        );
+        let entity = cx.entity().downgrade();
         let list = List::new("clip-list", rows)
             .selected([self.selected])
             .empty(empty_text)
             .on_select(cx.listener(|this, rows: &Vec<usize>, _, cx| {
                 if let Some(&idx) = rows.first() {
                     this.selected = idx;
-                    cx.notify();
+                    this.request_thumbnails();
+                } else {
+                    (this.send)(json!({"action":"close"}));
                 }
+                cx.notify();
             }))
             .on_open(cx.listener(move |this, idx: &usize, _, _| {
                 if let Some(&id) = ids_open.get(*idx) {
@@ -453,7 +481,46 @@ impl ClipView {
                         }));
                     }
                 }
-            }));
+            }))
+            .menu(move |row_idx| {
+                let Some(&id) = ids_menu.get(row_idx) else {
+                    return Vec::new();
+                };
+                let pinned = pinned_flags.get(row_idx).copied().unwrap_or(false);
+                let e1 = entity.clone();
+                let e2 = entity.clone();
+                let e3 = entity.clone();
+                vec![
+                    MenuItem::new("Копировать")
+                        .icon(Icon::Copy)
+                        .on_click(move |_, _, cx| {
+                            let _ = e1.update(cx, |this, _| {
+                                (this.send)(json!({"action":"copy","id":id}));
+                            });
+                        }),
+                    MenuItem::new(if pinned { "Открепить" } else { "Закрепить" })
+                        .icon(Icon::Pin)
+                        .on_click(move |_, _, cx| {
+                            let _ = e2.update(cx, |this, _| {
+                                (this.send)(json!({"action":"toggle_pin","id":id}));
+                            });
+                        }),
+                    MenuItem::separator(),
+                    MenuItem::new("Все действия…")
+                        .icon(Icon::More)
+                        .on_click(move |_, w, cx| {
+                            let pos = w.mouse_position();
+                            let _ = e3.update(cx, |this, _| {
+                                (this.send)(json!({
+                                    "action": "entry_menu",
+                                    "id": id,
+                                    "x": f32::from(pos.x) as i32,
+                                    "y": f32::from(pos.y) as i32,
+                                }));
+                            });
+                        }),
+                ]
+            });
 
         div()
             .flex_1()
@@ -596,8 +663,30 @@ impl Render for ClipView {
             .text_size(dip(ty.body_size))
             .font_family(ty.family)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                let key = &e.keystroke;
+                if key.key == "tab" && !key.modifiers.control && !key.modifiers.alt {
+                    if key.modifiers.shift {
+                        w.focus_prev(cx);
+                    } else {
+                        w.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if key.key == "f"
+                    && key.modifiers.control
+                    && !key.modifiers.alt
+                    && !this.settings_open
+                {
+                    this.query.update(cx, |v, cx| {
+                        v.focus(w, cx);
+                        v.select_all(w, cx);
+                    });
+                    cx.stop_propagation();
+                    return;
+                }
                 let n = this.data["paint"]["rows"].as_array().map_or(0, Vec::len);
-                match e.keystroke.key.as_str() {
+                match key.key.as_str() {
                     "escape" if this.settings_open => this.toggle_settings(w, cx),
                     "escape" => (this.send)(json!({"action":"close"})),
                     "up" if !this.settings_open => {

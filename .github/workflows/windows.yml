@@ -120,7 +120,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/preview-files"
           Copy-Item target/release/rust-clipboard.exe "$stage/Buffer.exe"
-          Copy-Item vendor/native-desktop/LICENSE "$stage/gpui-apache.txt"
+          Copy-Item vendor/native-ui/src/gpui_kit/INPUT-LICENSE "$stage/gpui-apache.txt"
           $manifest = Get-Content setup.json -Raw | ConvertFrom-Json
           $manifest.version = $version
           $file = "$env:RUNNER_TEMP/setup.json"
