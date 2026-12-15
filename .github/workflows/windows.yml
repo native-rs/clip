@@ -106,8 +106,12 @@ jobs:
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
         shell: pwsh
         run: |
-          ./visual-tests/verify-window.ps1 -Theme light
-          ./visual-tests/verify-window.ps1 -Theme dark
+          $failures = @()
+          foreach ($theme in 'light','dark') {
+            try { ./visual-tests/verify-window.ps1 -Theme $theme -RequireClientFit }
+            catch { $failures += "${theme}: $_" }
+          }
+          if ($failures.Count) { throw ($failures -join "`n") }
       - uses: actions/upload-artifact@v5
         if: always() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'))
         with:

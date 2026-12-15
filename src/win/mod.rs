@@ -59,7 +59,7 @@ thread_local! {
     static HOOK_WINDOW:Cell<HWND>=const{Cell::new(null_mut())};
     static OPEN_ON_START: Cell<bool> = const { Cell::new(false) };
     // Cache the actual window geometry: SetWindowRgn can dispatch window messages.
-    static SHAPED: Cell<Option<(HWND, i32, i32, i32)>> = const { Cell::new(None) };
+    static SHAPED: Cell<Option<(HWND, [i32; 5])>> = const { Cell::new(None) };
     static SWALLOW_V:Cell<bool>=const{Cell::new(false)};
 }
 fn wide(s: &str) -> Vec<u16> {
@@ -263,12 +263,25 @@ unsafe extern "system" fn subclass(
 
 fn sync_corner_region(hwnd: HWND) {
     unsafe {
-        let mut rect: RECT = zeroed();
-        if IsIconic(hwnd) != 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+        let mut outer: RECT = zeroed();
+        let mut client: RECT = zeroed();
+        let mut origin = POINT { x: 0, y: 0 };
+        if IsIconic(hwnd) != 0
+            || GetWindowRect(hwnd, &mut outer) == 0
+            || GetClientRect(hwnd, &mut client) == 0
+            || ClientToScreen(hwnd, &mut origin) == 0
+        {
             return;
         }
-        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-        if width <= 0 || height <= 0 {
+        // GPUI paints the client area. Applying our rounded region to the
+        // larger WindowRect instead leaves an uncovered frame and allows
+        // that invisible edge to intercept clicks. Win32 region coordinates
+        // are relative to the *outer* HWND, so explicitly translate the client.
+        let left = origin.x - outer.left;
+        let top = origin.y - outer.top;
+        let right = left + (client.right - client.left);
+        let bottom = top + (client.bottom - client.top);
+        if left >= right || top >= bottom {
             return;
         }
         let dpi = match GetDpiForWindow(hwnd) {
@@ -276,15 +289,14 @@ fn sync_corner_region(hwnd: HWND) {
             dpi => dpi as i32,
         };
         let diameter = (2 * CORNER_RADIUS * dpi + 48) / 96;
-        let key = Some((hwnd, width, height, diameter));
+        let key = Some((hwnd, [left, top, right, bottom, diameter]));
         SHAPED.with(|applied| {
             let previous = applied.replace(key);
             if previous == key {
                 return;
             }
-            // Coordinates are relative to the whole HWND, not its client
-            // area. Right and bottom of the region are exclusive.
-            let region = CreateRoundRectRgn(0, 0, width, height, diameter, diameter);
+            // Right and bottom of the physical-pixel region are exclusive.
+            let region = CreateRoundRectRgn(left, top, right, bottom, diameter, diameter);
             if region.is_null() || SetWindowRgn(hwnd, region, IsWindowVisible(hwnd)) == 0 {
                 applied.set(previous);
                 if !region.is_null() {

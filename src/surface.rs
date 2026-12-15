@@ -781,7 +781,9 @@ impl Desktop {
             .px(px(14.))
             .flex_shrink_0()
             .bg(gpui_rgb(c.canvas))
-            .rounded_b(px(f32::from(self.theme.tokens.metrics.window_radius)))
+            .when(!cfg!(windows), |d| {
+                d.rounded_b(px(f32::from(self.theme.tokens.metrics.window_radius)))
+            })
             .border_t_1()
             .border_color(gpui_rgb(c.rule))
             .text_size(px(12.))
@@ -840,17 +842,21 @@ impl Desktop {
         let shell = shell
             .relative()
             .when(cfg!(not(windows)), |d| d.font_family("Inter"))
-            .bg(transparent_black())
+            .when(cfg!(windows), |d| d.bg(gpui_rgb(c.paper)))
+            .when(!cfg!(windows), |d| d.bg(transparent_black()))
             .overflow_hidden();
-        // GPUI overflow clips only to a rectangle. Paint each outer half's
-        // actual corners so no opaque ancestor or footer overdraws them.
+        // On Windows a single client-sized HWND region rounds the opaque
+        // themed surface (including the footer). On offscreen/non-Windows
+        // targets retain the separate rounded paints on a transparent root.
         let mut body = div()
             .flex()
             .flex_col()
             .min_h_0()
             .flex_1()
             .bg(gpui_rgb(c.paper))
-            .rounded_t(px(f32::from(self.theme.tokens.metrics.window_radius)))
+            .when(!cfg!(windows), |d| {
+                d.rounded_t(px(f32::from(self.theme.tokens.metrics.window_radius)))
+            })
             .child(self.header(cx));
         if self.page == "settings" {
             body = body.child(self.settings_page(cx));

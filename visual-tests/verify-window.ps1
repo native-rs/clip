@@ -15,6 +15,8 @@ $oldProfile = $env:LOCALAPPDATA
 $oldTest = $env:BUFFER_TEST_DIR
 
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+if (-not ('ClipChromeSmoke' -as [type])) {
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -37,6 +39,7 @@ public static class ClipChromeSmoke {
     public static bool Hits(IntPtr hwnd,int x,int y) { return WindowFromPoint(new Point {x=x,y=y}) == hwnd; }
 }
 '@
+}
 
 function Wait-Until([scriptblock]$condition,[string]$failure) {
     $deadline = (Get-Date).AddSeconds(10)
@@ -45,6 +48,14 @@ function Wait-Until([scriptblock]$condition,[string]$failure) {
         Start-Sleep -Milliseconds 80
     } while ((Get-Date) -lt $deadline)
     throw $failure
+}
+function Read-Pixel([int]$x,[int]$y) {
+    $image = New-Object System.Drawing.Bitmap 1,1
+    $graphics = [System.Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.CopyFromScreen($x,$y,0,0,$image.Size)
+        return $image.GetPixel(0,0)
+    } finally { $graphics.Dispose(); $image.Dispose() }
 }
 function Read-Chrome([IntPtr]$hwnd) {
     $outer = New-Object ClipChromeSmoke+Box
@@ -65,6 +76,24 @@ function Read-Chrome([IntPtr]$hwnd) {
         $graphics.CopyFromScreen($client.x+[int]($client.width/2),$client.y+$client.height-5,0,0,$pixel.Size)
         $footerBottomColors = @(0..3 | ForEach-Object { '{0:x8}' -f $pixel.GetPixel(0,$_).ToArgb() })
     } finally { $graphics.Dispose(); $pixel.Dispose() }
+    $l = $client.x
+    $t = $client.y
+    $r = $client.x + $client.width - 1
+    $b = $client.y + $client.height - 1
+    $cornerColor0 = Read-Pixel $l $t
+    $cornerColor1 = Read-Pixel $r $t
+    $cornerColor2 = Read-Pixel $l $b
+    $cornerColor3 = Read-Pixel $r $b
+    # Teal pixels may be dimmed by the OS shadow, but remain visibly tinted.
+    $corners = @($cornerColor0,$cornerColor1,$cornerColor2,$cornerColor3) | ForEach-Object {
+        [pscustomobject]@{ rgb = '{0:x8}' -f $_.ToArgb(); showsBackdrop = ($_.G -gt ($_.R+10) -and $_.B -gt ($_.R+15)) }
+    }
+    $cornerHit = @(
+        [ClipChromeSmoke]::Hits($hwnd,$l,$t)
+        [ClipChromeSmoke]::Hits($hwnd,$r,$t)
+        [ClipChromeSmoke]::Hits($hwnd,$l,$b)
+        [ClipChromeSmoke]::Hits($hwnd,$r,$b)
+    )
     $leftHit = [ClipChromeSmoke]::Hits($hwnd,$client.x-2,$client.y+[int]($client.height/2))
     $rightHit = [ClipChromeSmoke]::Hits($hwnd,$client.x+$client.width+1,$client.y+[int]($client.height/2))
     $bottomHit = [ClipChromeSmoke]::Hits($hwnd,$client.x+[int]($client.width/2),$client.y+$client.height+1)
@@ -76,6 +105,8 @@ function Read-Chrome([IntPtr]$hwnd) {
         dwm = if ($hasFrame) { @($dwm.left,$dwm.top,$dwm.right,$dwm.bottom) } else { $null }
         regionRelativeToOuter = if ($regionKind -ne 0) { @($region.left,$region.top,$region.right,$region.bottom) } else { $null }
         footerBottomColors = $footerBottomColors
+        corners = $corners
+        clipInterceptsRoundedCorners = $cornerHit
         clipInterceptsOutsideClient = @($leftHit,$rightHit,$bottomHit)
     }
 }
@@ -118,6 +149,7 @@ function Click-Control($chrome,[int]$x,[int]$y) {
 $previousDpi = [ClipChromeSmoke]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $p = $null
 $p2 = $null
+$backdrop = $null
 try {
     $env:LOCALAPPDATA = $testProfile.FullName
     $env:BUFFER_TEST_DIR = Join-Path $testProfile.FullName 'clipboard'
@@ -125,6 +157,15 @@ try {
     @{schema=1;shared=@{theme=$Theme;notifications=$false};shortcuts=@{}} | ConvertTo-Json -Compress |
         Set-Content -Encoding utf8NoBOM (Join-Path $core 'settings.v1.json')
     $shell = New-Object -ComObject WScript.Shell
+    # A static background belonging to the test process, not the runner's desktop apps.
+    $backdrop = New-Object System.Windows.Forms.Form
+    $backdrop.StartPosition = 'Manual'
+    $backdrop.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $backdrop.FormBorderStyle = 'None'
+    $backdrop.ShowInTaskbar = $false
+    $backdrop.BackColor = [System.Drawing.Color]::FromArgb(26,185,210)
+    $backdrop.Show()
+    [System.Windows.Forms.Application]::DoEvents()
     $p = Start-Preview
     $hwnd = $p.MainWindowHandle
     $before = Read-Chrome $hwnd
@@ -187,14 +228,24 @@ try {
     if ($RequireClientFit -and $reopened.clipInterceptsOutsideClient -contains $true) {
         throw 'Clip intercepts a point outside the client surface'
     }
-    if ($RequireClientFit -and @($reopened.footerBottomColors | Select-Object -Unique).Count -ne 1) {
-        throw 'Footer color changes before the lower client edge'
+    if ($RequireClientFit) {
+        if (@($reopened.corners | Where-Object { !$_.showsBackdrop }).Count) {
+            throw 'The compositor fixture is obscured by an opaque corner'
+        }
+        if ($reopened.clipInterceptsRoundedCorners -contains $true) {
+            throw 'Clip intercepts a point in a clipped corner'
+        }
+        $footer = if ($Theme -eq 'light') { 'fff3f3f3' } else { 'ff202020' }
+        if (@($reopened.footerBottomColors | Where-Object { $_ -ne $footer }).Count) {
+            throw "Footer pixels above lower client edge: $($reopened.footerBottomColors -join ','); wanted $footer"
+        }
     }
     Write-Host "Caption drag, search, menu, dismiss and reopen passed at $($reopened.dpi) DPI ($Theme)."
 } finally {
     foreach ($process in @($p,$p2)) {
         if ($process -and !$process.HasExited) { $process.Kill(); $process.WaitForExit() }
     }
+    if ($backdrop) { $backdrop.Close(); $backdrop.Dispose() }
     $env:LOCALAPPDATA = $oldProfile
     $env:BUFFER_TEST_DIR = $oldTest
     if ($previousDpi -ne [IntPtr]::Zero) { [void][ClipChromeSmoke]::SetThreadDpiAwarenessContext($previousDpi) }
