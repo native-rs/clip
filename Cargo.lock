@@ -4014,7 +4014,7 @@ dependencies = [
 
 [[package]]
 name = "rust-clipboard"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "async-channel",
  "base64 0.22.1",

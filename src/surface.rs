@@ -1,7 +1,7 @@
 use crate::desktop::Desktop;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
-use native_ui::{Icon, gpui_kit::gpui_rgb};
+use native_ui::{Rgb, gpui_kit::gpui_rgb};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -10,56 +10,119 @@ struct Hint(&'static str, native_ui::gpui_kit::NativeTheme);
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let c = self.1.tokens.colors;
-        div().px(px(8.)).py(px(4.)).rounded(px(6.))
-            .border_1().border_color(gpui_rgb(c.rule)).bg(gpui_rgb(c.raised))
-            .text_size(px(12.)).text_color(gpui_rgb(c.ink)).child(self.0)
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui_rgb(c.rule))
+            .bg(gpui_rgb(c.raised))
+            .text_size(px(12.))
+            .text_color(gpui_rgb(c.ink))
+            .child(self.0)
     }
 }
 
-fn metadata(kind: &str, time: u64, bytes: u64) -> (String, String) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default().as_secs();
-    let age = match now.saturating_sub(time) {
+// Use the same embedded Fluent paths as the reference. No filesystem reads in render().
+macro_rules! glyph {
+    ($name:literal) => {
+        include_bytes!(concat!("../assets/clip-ui/", $name, ".svg")) as &'static [u8]
+    };
+}
+
+fn icon(bytes: &'static [u8], side: f32, color: Rgb) -> Svg {
+    svg()
+        .data(bytes)
+        .size(px(side))
+        .flex_shrink_0()
+        .text_color(gpui_rgb(color))
+}
+
+fn age(time: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    match now.saturating_sub(time) {
         0..=59 => "сейчас".to_owned(),
         secs @ 60..=3599 => format!("{} мин", secs / 60),
         secs @ 3600..=86399 => format!("{} ч", secs / 3600),
         secs => format!("{} дн.", secs / 86400),
+    }
+}
+
+fn describe(r: &Value) -> (&'static [u8], String, String) {
+    let title = r["title"]
+        .as_str()
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (path, mut detail) = match r["kind"].as_str() {
+        Some("file") if r["folder"] == true => (glyph!("folder"), "Папка".to_owned()),
+        Some("file") => (
+            glyph!("document"),
+            if r["many"] == true {
+                "Файлы"
+            } else {
+                "Файл"
+            }
+            .to_owned(),
+        ),
+        Some("image") => {
+            let bytes = r["bytes"].as_u64().unwrap_or_default();
+            let size = if bytes >= 1_048_576 {
+                format!("{:.1} МБ", bytes as f32 / 1_048_576.).replace('.', ",")
+            } else {
+                format!("{} КБ", bytes.div_ceil(1024))
+            };
+            (glyph!("image"), format!("Изображение · {size}"))
+        }
+        _ if title.starts_with("https://") || title.starts_with("http://") => {
+            return (
+                glyph!("link"),
+                title.split_once("://").unwrap().1.to_string(),
+                "Ссылка".to_owned(),
+            );
+        }
+        _ => (glyph!("document_text"), "Текст".to_owned()),
     };
-    let detail = if kind == "image" {
-        let size = if bytes >= 1_048_576 {
-            format!("{:.1} МБ", bytes as f32 / 1_048_576.)
-        } else {
-            format!("{} КБ", bytes.div_ceil(1024))
-        };
-        format!("Изображение  ·  {size}")
-    } else {
-        match kind {
-            "file" => "Файлы",
-            "link" => "Ссылка",
-            _ => "Текст",
-        }.to_owned()
-    };
-    (detail, age)
+    if let Some(subtitle) = r["detail"].as_str() {
+        detail = subtitle.to_owned();
+    }
+    (path, title, detail)
 }
 
 impl Desktop {
-    fn tool(&self, id: impl Into<SharedString>, icon: Icon, hint: &'static str,
-            selected: bool, action: Value, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn tool(
+        &self,
+        id: impl Into<SharedString>,
+        path: &'static [u8],
+        hint: &'static str,
+        action: Value,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = self.theme;
         let c = theme.tokens.colors;
-        div().id(id.into()).size(px(28.)).flex_shrink_0().flex().items_center().justify_center()
-            .rounded(px(6.)).cursor_pointer()
-            .text_color(gpui_rgb(if selected { c.ink } else { c.muted }))
-            .when(selected, |d| d.bg(gpui_rgb(c.selected)))
-            .hover(move |d| d.bg(gpui_rgb(if selected { c.pressed } else { c.hover })))
+        div()
+            .id(id.into())
+            .size(px(32.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |d| d.bg(gpui_rgb(c.hover)))
             .tooltip(move |_, cx| cx.new(|_| Hint(hint, theme)).into())
-            .child(theme.icon(icon))
+            .child(icon(path, 16., c.ink))
             .on_click(cx.listener(move |this, _, w, cx| {
                 cx.stop_propagation();
                 this.act(action.clone(), w, cx);
                 cx.notify();
             }))
     }
+
     fn load_thumbnails(&mut self, top: usize) {
         let ids: Vec<_> = self.data["paint"]["rows"]
             .as_array()
@@ -71,6 +134,9 @@ impl Desktop {
             .filter_map(|r| r["id"].as_u64())
             .collect();
         self.previews.retain(|id, _| ids.contains(id));
+        if let Some(sizes) = self.local["dimensions"].as_object_mut() {
+            sizes.retain(|key, _| key.parse::<u64>().is_ok_and(|id| ids.contains(&id)));
+        }
         let request = json!(ids);
         if self.local["requested"] != request {
             self.local["requested"] = request;
@@ -90,6 +156,7 @@ impl Desktop {
             Some("appearance") => self.theme_name = data.as_str().unwrap_or("system").into(),
             Some("paint") => {
                 if data["open"] == true {
+                    self.local = json!({});
                     self.reset(w, cx);
                     self.page = "main".into();
                 }
@@ -115,6 +182,12 @@ impl Desktop {
                             .and_then(|v| v.strip_prefix("data:image/png;base64,")),
                     ) {
                         if let Ok(bytes) = STANDARD.decode(s) {
+                            if let (Some(width), Some(height)) =
+                                (pair[2].as_u64(), pair[3].as_u64())
+                            {
+                                self.local["dimensions"][id.to_string()] =
+                                    json!(format!("{width} × {height}"));
+                            }
                             self.previews
                                 .insert(id, Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
                         }
@@ -125,12 +198,36 @@ impl Desktop {
             _ => {}
         }
     }
+    fn entry_action(row: &Value) -> &'static str {
+        if row["paste"] == true {
+            "paste"
+        } else {
+            "copy"
+        }
+    }
+
     pub(crate) fn act(&mut self, a: Value, w: &mut Window, cx: &mut Context<Self>) {
+        let open = self.local["more"] == true;
+        self.local["more"] = json!(false);
+        if a["ui"] != "clear" {
+            self.local["clear"] = json!(false);
+        }
         match a["ui"].as_str() {
+            Some("more") => self.local["more"] = json!(!open),
+            Some("reset") => {
+                self.reset(w, cx);
+                (self.send)(json!({"action":"search","query":""}));
+            }
+            Some("all") => {
+                self.reset(w, cx);
+                (self.send)(json!({"action":"search","query":""}));
+                (self.send)(json!({"action":"filter","view":"all"}));
+            }
             Some("search") => (self.send)(json!({"action":"search","query":self.search})),
             Some("enter") if self.page == "main" => {
-                if let Some(id) = self.data["paint"]["rows"][self.selected]["id"].as_u64() {
-                    (self.send)(json!({"action":"copy","id":id}))
+                let row = &self.data["paint"]["rows"][self.selected];
+                if let Some(id) = row["id"].as_u64() {
+                    (self.send)(json!({"action":Self::entry_action(row),"id":id}));
                 }
             }
             Some("prefs") => {
@@ -152,7 +249,12 @@ impl Desktop {
                     json!({"action":"entry_menu","id":a["id"],"x":f32::from(pos.x) as i32,"y":f32::from(pos.y) as i32}),
                 )
             }
-            Some("clear") => self.local["clear"] = json!(true),
+            Some("clear") => {
+                if self.page == "main" {
+                    self.act(json!({"ui":"prefs"}), w, cx);
+                }
+                self.local["clear"] = json!(true);
+            }
             None => {
                 self.local["clear"] = json!(false);
                 (self.send)(a)
@@ -160,191 +262,652 @@ impl Desktop {
             _ => {}
         }
     }
+
     pub(crate) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let n = self.data["paint"]["rows"].as_array().map_or(0, Vec::len);
-        match e.keystroke.key.as_str() {
+        let key = e.keystroke.key.as_str();
+        let modifiers = e.keystroke.modifiers;
+        if self.local["more"] == true {
+            self.local["more"] = json!(false);
+            if key == "escape" {
+                return;
+            }
+        }
+        let in_search = self.query.read(cx).focus_handle(cx).is_focused(w);
+        match key {
             "escape" if self.page != "main" => self.act(json!({"ui":"prefs"}), w, cx),
+            "escape" if !self.search.is_empty() => self.act(json!({"ui":"reset"}), w, cx),
             "escape" => (self.send)(json!({"action":"close"})),
-            "up" => self.select(n, -1),
-            "down" => self.select(n, 1),
-            _ => {}
+            _ if self.page != "main" => (),
+            "up" | "down" if !modifiers.control => {
+                self.select(n, if key == "up" { -1 } else { 1 });
+                w.focus(&self.focus, cx);
+                self.load_thumbnails(self.selected.saturating_sub(4));
+            }
+            "enter" if !in_search => self.act(json!({"ui":"enter"}), w, cx),
+            "delete" if !in_search && !modifiers.control && !modifiers.shift && !modifiers.alt => {
+                if let Some(id) = self.data["paint"]["rows"][self.selected]["id"].as_u64() {
+                    (self.send)(json!({"action":"remove","id":id}));
+                }
+            }
+            "z" if modifiers.control && (!in_search || self.search.is_empty()) => {
+                (self.send)(json!({"action":"undo_remove"}))
+            }
+            _ if !in_search && !modifiers.control && !modifiers.alt && key.chars().count() == 1 => {
+                self.query.update(cx, |v, cx| v.focus(w, cx));
+            }
+            _ => (),
         }
     }
-    pub(crate) fn draw(
-        &mut self,
-        shell: Div,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let settings = &self.data["settings"];
-        let p = &self.data["paint"];
+
+    fn header(&self, cx: &mut Context<Self>) -> Div {
         let prefs = self.page == "settings";
         let c = self.theme.tokens.colors;
-        let mut head = div().flex().items_center().h(px(44.)).flex_shrink_0()
-            .pl(px(16.)).pr(px(10.)).gap(px(4.))
-            .child(div().flex().items_center().flex_1().gap(px(10.)).h_full().cursor_move()
-                .child(self.heading(if prefs { "Настройки Clip" } else { "Буфер обмена" }))
-                .on_mouse_down(MouseButton::Left,
-                    cx.listener(|this, _, _, _| (this.send)(json!({"action":"drag"})))));
-        if settings["capture"] == true && !prefs {
-            head = head.child(self.tool("capture", Icon::Cut, "Снимок экрана", false, json!({"action":"capture"}), cx));
-        }
-        head = head
-            .child(self.tool("prefs", if prefs { Icon::Back } else { Icon::Settings },
-                if prefs { "К истории" } else { "Настройки" }, false, json!({"ui":"prefs"}), cx))
-            .child(self.tool("close", Icon::Cancel, "Закрыть · Esc", false, json!({"action":"close"}), cx));
-        let mut pane = self.panel().px(px(8.)).py(px(4.));
-        let mut shell = shell.bg(gpui_rgb(c.paper)).rounded(px(8.)).overflow_hidden()
-            .border_1().border_color(gpui_rgb(c.rule)).child(head);
+        let mut head = div()
+            .flex()
+            .items_center()
+            .h(px(44.))
+            .flex_shrink_0()
+            .pl(px(16.))
+            .pr(px(10.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .flex_1()
+                    .h_full()
+                    .cursor_move()
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(if cfg!(windows) {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::BOLD
+                            })
+                            .truncate()
+                            .child(if prefs {
+                                "Настройки Clip"
+                            } else {
+                                "Буфер обмена"
+                            }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| (this.send)(json!({"action":"drag"}))),
+                    ),
+            );
         if prefs {
-            for (id, key, label) in [
-                ("win_v", "win_v", "Открывать по Win + V"),
-                ("startup", "startup", "Запуск при входе"),
-                ("pause", "paused", "Пауза записи истории"),
-            ] {
-                let on = settings[key] == true;
-                pane = pane.child(self.item().py(px(13.)).child(div().flex_1().child(label))
-                    .child(self.theme.toggle_switch(on, Default::default()).id(id).cursor_pointer()
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.act(json!({"action":"change_setting","setting":id}), w, cx);
-                            cx.notify();
-                        }))));
-
-            }
-            let u = &self.data["update"];
-            if let Some(label) = u["label"].as_str() {
-                pane = pane.child(
-                    self.item()
-                        .child(
-                            self.caption(format!("Clip  {}", u["version"].as_str().unwrap_or(""))),
-                        )
-                        .child(self.button(
-                            "update",
-                            label.to_string(),
-                            u["ready"] == true,
-                            json!({"action":"update"}),
-                            cx,
-                        )),
-                )
-            }
-            let clear = self.local["clear"] == true;
-            pane = pane
-                .child(self.item().child(self.button(
-                    "clear",
-                    if clear {
-                        "Удалить все незакреплённые?"
-                    } else {
-                        "Очистить историю"
-                    },
-                    clear,
-                    if clear {
-                        json!({"action":"change_setting","setting":"clear"})
-                    } else {
-                        json!({"ui":"clear"})
-                    },
-                    cx,
-                )))
-                .child(self.item().child(self.button(
-                    "exit",
-                    "Выйти из Clip",
-                    false,
-                    json!({"action":"change_setting","setting":"exit"}),
-                    cx,
-                )));
+            head = head.child(self.tool(
+                "back",
+                glyph!("arrow_left"),
+                "К истории",
+                json!({"ui":"prefs"}),
+                cx,
+            ));
         } else {
-            shell = shell.child(div().flex().px(px(12.)).pb(px(8.)).flex_shrink_0()
-                .child(self.filter().bg(gpui_rgb(c.canvas)).border_color(gpui_rgb(c.rule))));
-            let mut tabs = div().flex().flex_wrap().gap(px(2.)).px(px(10.)).pb(px(8.))
-                .flex_shrink_0().border_b_1().border_color(gpui_rgb(c.rule));
-            for (id, label) in [
-                ("all", "Все"),
-                ("pinned", "Важное"),
-                ("text", "Текст"),
-                ("image", "Изображения"),
-                ("file", "Файлы"),
-                ("queue", "Очередь"),
-            ] {
-                let active = p["view"] == id;
-                tabs = tabs.child(div().id(id).flex().h(px(28.)).px(px(6.)).items_center()
-                    .text_size(px(12.)).rounded(px(6.)).cursor_pointer()
-                    .text_color(gpui_rgb(if active { c.ink } else { c.muted }))
-                    .when(active, |d| d.bg(gpui_rgb(c.selected)).font_weight(FontWeight::SEMIBOLD))
+            if self.data["settings"]["capture"] == true {
+                head = head.child(self.tool(
+                    "capture",
+                    glyph!("srez"),
+                    "Сделать снимок в Срезе",
+                    json!({"action":"capture"}),
+                    cx,
+                ));
+            }
+            head = head.child(
+                self.tool(
+                    "more",
+                    glyph!("more_horizontal"),
+                    "Ещё",
+                    json!({"ui":"more"}),
+                    cx,
+                )
+                .when(self.local["more"] == true, |d| d.bg(gpui_rgb(c.hover))),
+            );
+        }
+        head.child(self.tool(
+            "close",
+            glyph!("dismiss"),
+            "Закрыть · Esc",
+            json!({"action":"close"}),
+            cx,
+        ))
+    }
+
+    fn more_menu(&self, cx: &mut Context<Self>) -> Div {
+        let c = self.theme.tokens.colors;
+        let paused = self.data["settings"]["paused"] == true;
+        let queue = self.data["paint"]["queue"].as_u64().unwrap_or_default();
+        let mut menu = div()
+            .absolute()
+            .top(px(40.))
+            .right(px(44.))
+            .w(px(238.))
+            .p(px(4.))
+            .rounded(px(8.))
+            .bg(gpui_rgb(c.raised))
+            .border_1()
+            .border_color(gpui_rgb(c.edge))
+            .shadow_md()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                let x = f32::from(e.position.x);
+                let width = f32::from(window.viewport_size().width);
+                if f32::from(e.position.y) <= 40. && (width - 78. ..width - 46.).contains(&x) {
+                    return;
+                }
+                this.local["more"] = json!(false);
+                cx.notify();
+            }));
+        for (id, path, label, action) in [
+            (
+                "more-text",
+                glyph!("text_t"),
+                "Только текст".to_owned(),
+                json!({"action":"filter","view":"text"}),
+            ),
+            (
+                "more-queue",
+                glyph!("list"),
+                format!("Очередь · {queue}"),
+                json!({"action":"filter","view":"queue"}),
+            ),
+            (
+                "more-pause",
+                if paused {
+                    glyph!("play")
+                } else {
+                    glyph!("pause")
+                },
+                if paused {
+                    "Возобновить историю"
+                } else {
+                    "Приостановить историю"
+                }
+                .to_owned(),
+                json!({"action":"change_setting","setting":"pause"}),
+            ),
+            (
+                "more-clear",
+                glyph!("delete"),
+                "Удалить незакреплённые…".to_owned(),
+                json!({"ui":"clear"}),
+            ),
+            (
+                "more-prefs",
+                glyph!("settings"),
+                "Настройки".to_owned(),
+                json!({"ui":"prefs"}),
+            ),
+        ] {
+            menu = menu.child(
+                div()
+                    .id(id)
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(gpui_rgb(c.hover)))
+                    .child(icon(path, 16., c.ink))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.act(action.clone(), w, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        menu
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut pane = self.panel();
+        let settings = &self.data["settings"];
+        for (id, key, label) in [
+            ("win_v", "win_v", "Открывать по Win + V"),
+            ("startup", "startup", "Запуск при входе"),
+            ("pause", "paused", "Пауза записи истории"),
+        ] {
+            let on = settings[key] == true;
+            pane = pane.child(
+                self.item()
+                    .py(px(13.))
+                    .child(div().flex_1().child(label))
+                    .child(
+                        self.theme
+                            .toggle_switch(on, Default::default())
+                            .id(id)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.act(json!({"action":"change_setting","setting":id}), w, cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let u = &self.data["update"];
+        if let Some(label) = u["label"].as_str() {
+            pane = pane.child(
+                self.item()
+                    .child(self.caption(format!("Clip  {}", u["version"].as_str().unwrap_or(""))))
+                    .child(self.button(
+                        "update",
+                        label.to_string(),
+                        u["ready"] == true,
+                        json!({"action":"update"}),
+                        cx,
+                    )),
+            )
+        }
+        let clear = self.local["clear"] == true;
+        pane = pane
+            .child(self.item().child(self.button(
+                "clear",
+                if clear {
+                    "Удалить все незакреплённые?"
+                } else {
+                    "Очистить историю"
+                },
+                clear,
+                if clear {
+                    json!({"action":"change_setting","setting":"clear"})
+                } else {
+                    json!({"ui":"clear"})
+                },
+                cx,
+            )))
+            .child(self.item().child(self.button(
+                "exit",
+                "Выйти из Clip",
+                false,
+                json!({"action":"change_setting","setting":"exit"}),
+                cx,
+            )));
+
+        pane
+    }
+
+    fn search_field(&self, cx: &mut Context<Self>) -> Div {
+        let c = self.theme.tokens.colors;
+        div()
+            .flex()
+            .mx(px(12.))
+            .h(px(32.))
+            .flex_shrink_0()
+            .items_center()
+            .pl(px(10.))
+            .pr(px(2.))
+            .rounded(px(6.))
+            .bg(gpui_rgb(c.canvas))
+            .border_1()
+            .border_color(gpui_rgb(c.edge))
+            .child(icon(glyph!("search"), 16., c.muted))
+            .child(div().min_w_0().flex_1().h_full().child(self.query.clone()))
+            .when(!self.search.is_empty(), |d| {
+                d.child(
+                    self.tool(
+                        "clear-query",
+                        glyph!("dismiss"),
+                        "Очистить поиск",
+                        json!({"ui":"reset"}),
+                        cx,
+                    )
+                    .size(px(28.)),
+                )
+            })
+    }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let c = self.theme.tokens.colors;
+        let mut tabs = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(3.))
+            .mx(px(12.))
+            .mt(px(10.))
+            .mb(px(6.))
+            .flex_shrink_0();
+        for (id, label) in [
+            ("all", "Все"),
+            ("pinned", "Важное"),
+            ("image", "Изображения"),
+            ("file", "Файлы"),
+        ] {
+            let active = self.data["paint"]["view"] == id;
+            tabs = tabs.child(
+                div()
+                    .id(id)
+                    .flex()
+                    .h(px(28.))
+                    .px(px(9.))
+                    .items_center()
+                    .text_size(px(12.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(gpui_rgb(c.selected)))
                     .when(!active, |d| d.hover(move |s| s.bg(gpui_rgb(c.hover))))
                     .child(label)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.act(json!({"action":"filter","view":id}), w, cx);
                         cx.notify();
-                    })))
-            }
-            shell = shell.child(tabs);
-            pane = pane.on_scroll(
+                    })),
+            );
+        }
+        tabs
+    }
+
+    fn entries(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = self.theme.tokens.colors;
+        let rows = self.data["paint"]["rows"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut pane =
+            self.panel().pt(px(4.)).pb(px(8.)).px(px(8.)).on_scroll(
                 cx.listener(|this, _, _, _| this.load_thumbnails(this.scroll.top_item())),
             );
-            let rows = p["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
-            if rows.is_empty() {
-                pane = pane.child(self.item().child(self.caption(if self.search.is_empty() {
-                    "Здесь появятся скопированные элементы"
-                } else {
-                    "Ничего не найдено"
-                })))
-            }
-            self.selected = self.selected.min(rows.len().saturating_sub(1));
-            for (i, r) in rows.iter().enumerate() {
-                let id = r["id"].as_u64().unwrap_or_default();
-                let pinned = r["pinned"] == true;
-                let mut row = self
-                    .row(
-                        format!("entry-{id}"),
-                        self.selected == i,
-                        json!({"action":"copy","id":id}),
-                        cx,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, w, cx| {
-                            this.act(json!({"ui":"menu","id":id}), w, cx)
-                        }),
-                    );
-                let kind = r["kind"].as_str().unwrap_or("text");
-                let title = r["title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
-                let kind = if kind == "text" && (title.starts_with("https://") || title.starts_with("http://")) {
-                    "link"
-                } else {
-                    kind
-                };
-                let icon = match kind {
-                    "file" => Icon::Folder,
-                    "image" => Icon::View,
-                    "link" => Icon::Share,
-                    _ => Icon::Paste,
-                };
-                let mut thumbnail = div().size(px(f32::from(native_ui::desktop::CLIP_THUMBNAIL))).flex_shrink_0().flex()
-                    .items_center().justify_center().rounded(px(6.)).overflow_hidden()
-                    .bg(gpui_rgb(c.canvas)).text_color(gpui_rgb(c.muted));
-                if let Some(pic) = self.previews.get(&id) {
-                    thumbnail = thumbnail.child(img(pic.clone()).size_full().object_fit(ObjectFit::Cover));
-                } else {
-                    thumbnail = thumbnail.child(self.theme.icon(icon));
+        self.selected = self.selected.min(rows.len().saturating_sub(1));
+        if rows.is_empty() {
+            let view = self.data["paint"]["view"].as_str().unwrap_or("");
+            let filtered = !self.search.is_empty() || view != "all";
+            let label = if !self.search.is_empty() {
+                "Ничего не найдено"
+            } else {
+                match view {
+                    "pinned" => "Закрепите запись булавкой",
+                    "queue" => "Очередь пуста",
+                    "image" => "Здесь появятся изображения",
+                    "text" => "Здесь появится текст",
+                    "file" => "Здесь появятся файлы",
+                    _ => "Здесь появятся скопированные элементы",
                 }
-                let (detail, age) = metadata(kind, r["time"].as_u64().unwrap_or_default(), r["bytes"].as_u64().unwrap_or_default());
-                row = row.h(px(f32::from(self.theme.tokens.metrics.two_line_row_height)))
-                    .flex_shrink_0().px(px(6.)).py(px(6.)).gap(px(8.)).child(thumbnail)
-                    .child(self.labels(title, detail))
-                    .child(self.caption(age).flex_shrink_0())
-                    .child(div().flex().gap(px(2.)).items_center()
-                        .child(self.tool(format!("pin-{id}"), Icon::Pin, if pinned { "Открепить" } else { "Закрепить" },
-                            pinned, json!({"action":"toggle_pin","id":id}), cx))
-                        .child(self.tool(format!("menu-{id}"), Icon::More, "Действия", false, json!({"ui":"menu","id":id}), cx)));
-                pane = pane.child(row);
-            }
+            };
+            return pane.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .size_full()
+                    .gap(px(10.))
+                    .child(icon(
+                        if self.search.is_empty() {
+                            glyph!("clip")
+                        } else {
+                            glyph!("search")
+                        },
+                        24.,
+                        c.muted,
+                    ))
+                    .child(self.caption(label))
+                    .when(filtered, |d| {
+                        d.child(self.button(
+                            "show-all",
+                            "Показать всё",
+                            false,
+                            json!({"ui":"all"}),
+                            cx,
+                        ))
+                    }),
+            );
         }
+        for (i, r) in rows.iter().enumerate() {
+            let id = r["id"].as_u64().unwrap_or_default();
+            let pinned = r["pinned"] == true;
+            let (path, title, mut detail) = describe(r);
+            if r["kind"] == "image" {
+                if let Some(size) = self.local["dimensions"][id.to_string()].as_str() {
+                    detail = size.to_owned();
+                }
+            }
+            let mut preview = div()
+                .w(px(38.))
+                .h(px(36.))
+                .flex_shrink_0()
+                .flex()
+                .justify_center()
+                .items_center()
+                .rounded(px(5.))
+                .overflow_hidden()
+                .bg(gpui_rgb(c.canvas));
+            if let Some(pic) = self.previews.get(&id) {
+                preview = preview.child(
+                    img(pic.clone())
+                        .size_full()
+                        .rounded(px(5.))
+                        .object_fit(ObjectFit::Cover),
+                );
+            } else {
+                preview = preview.child(icon(path, 20., c.ink));
+            }
+            let hint = if pinned {
+                "Открепить"
+            } else {
+                "Закрепить"
+            };
+            let theme = self.theme;
+            let pin = div()
+                .id(SharedString::from(format!("pin-{id}")))
+                .size(px(28.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(pinned, |d| d.bg(gpui_rgb(c.canvas)))
+                .hover(move |d| d.bg(gpui_rgb(if pinned { c.pressed } else { c.hover })))
+                .tooltip(move |_, cx| cx.new(|_| Hint(hint, theme)).into())
+                .child(icon(
+                    glyph!("pin"),
+                    16.,
+                    if pinned { c.ink } else { c.muted },
+                ))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    cx.stop_propagation();
+                    this.act(json!({"action":"toggle_pin","id":id}), w, cx);
+                    cx.notify();
+                }));
+            let row = self
+                .row(
+                    format!("entry-{id}"),
+                    self.selected == i,
+                    json!({"action":Self::entry_action(r),"id":id}),
+                    cx,
+                )
+                .h(px(54.))
+                .flex_shrink_0()
+                .pl(px(8.))
+                .pr(px(6.))
+                .py(px(0.))
+                .gap(px(10.))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, w, cx| {
+                        this.act(json!({"ui":"menu","id":id}), w, cx)
+                    }),
+                )
+                .child(preview)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(div().truncate().line_height(px(18.)).child(title))
+                        .child(self.caption(detail).line_height(px(17.))),
+                )
+                .child(
+                    self.caption(age(r["time"].as_u64().unwrap_or_default()))
+                        .flex_shrink_0(),
+                )
+                .child(pin);
+            pane = pane.child(row);
+        }
+        pane
+    }
+
+    fn footer(&self, narrow: bool) -> Div {
+        let c = self.theme.tokens.colors;
+        let p = &self.data["paint"];
         let status = p["status"].as_str().unwrap_or("");
-        let queue = p["queue"].as_u64().unwrap_or_default();
-        let left = if !status.is_empty() { status.to_owned() }
-            else if prefs { format!("Clip {}", env!("CARGO_PKG_VERSION")) }
-            else { "↑ ↓   Выбрать".to_owned() };
-        let right = if queue > 0 { format!("Очередь · {queue}") }
-            else if prefs { "Esc  Назад".to_owned() } else { "Enter  Копировать".to_owned() };
-        shell.child(pane).child(self.theme.status_bar(left, right).flex_shrink_0().bg(gpui_rgb(c.canvas)))
+        let key = |s: &'static str| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(gpui_rgb(c.edge))
+                .bg(gpui_rgb(c.paper))
+                .px(px(5.))
+                .h(px(21.))
+                .text_color(gpui_rgb(c.ink))
+                .child(s)
+        };
+        let foot = div()
+            .flex()
+            .h(px(38.))
+            .items_center()
+            .gap(px(8.))
+            .px(px(14.))
+            .flex_shrink_0()
+            .bg(gpui_rgb(c.canvas))
+            .rounded_b(px(f32::from(self.theme.tokens.metrics.window_radius)))
+            .border_t_1()
+            .border_color(gpui_rgb(c.rule))
+            .text_size(px(12.))
+            .text_color(gpui_rgb(c.muted));
+        if self.page == "settings" {
+            return foot
+                .child(div().flex_1().truncate().child(status.to_owned()))
+                .child(key("Esc"))
+                .child("Назад");
+        }
+        if !status.is_empty() {
+            return foot.child(div().min_w_0().truncate().child(status.to_owned()));
+        }
+        let more = match p["view"].as_str() {
+            Some("text") => Some("Только текст".to_owned()),
+            Some("queue") => Some(format!(
+                "Очередь · {}",
+                p["queue"].as_u64().unwrap_or_default()
+            )),
+            _ => None,
+        };
+        let left = if let Some(label) = more {
+            div().flex_1().min_w_0().truncate().child(label)
+        } else {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.))
+                .child(icon(glyph!("arrow_up"), 13., c.muted))
+                .child(icon(glyph!("arrow_down"), 13., c.muted))
+                .when(!narrow, |d| d.child("Выбрать"))
+        };
+        foot.child(left)
+            .child(key("Enter"))
+            .child(
+                if Self::entry_action(&p["rows"][self.selected]) == "paste" {
+                    "Вставить"
+                } else {
+                    "Копировать"
+                },
+            )
+            .child(div().w(px(1.)).h(px(18.)).mx(px(5.)).bg(gpui_rgb(c.edge)))
+            .child(key("Del"))
+            .child("Удалить")
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        shell: Div,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let c = self.theme.tokens.colors;
+        let shell = shell
+            .relative()
+            .when(cfg!(not(windows)), |d| d.font_family("Inter"))
+            .bg(transparent_black())
+            .overflow_hidden();
+        // GPUI overflow clips only to a rectangle. Paint each outer half's
+        // actual corners so no opaque ancestor or footer overdraws them.
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .flex_1()
+            .bg(gpui_rgb(c.paper))
+            .rounded_t(px(f32::from(self.theme.tokens.metrics.window_radius)))
+            .child(self.header(cx));
+        if self.page == "settings" {
+            body = body.child(self.settings_page(cx));
+        } else {
+            if self.data["settings"]["paused"] == true {
+                body = body.child(
+                    div()
+                        .h(px(42.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .px(px(14.))
+                        .mb(px(12.))
+                        .bg(gpui_rgb(c.warning_fill))
+                        .text_color(gpui_rgb(c.warning))
+                        .text_size(px(12.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .flex_1()
+                                .child("История приостановлена"),
+                        )
+                        .child(
+                            div()
+                                .id("resume")
+                                .h(px(30.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .px(px(6.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(move |d| d.bg(gpui_rgb(c.hover)))
+                                .child(icon(glyph!("play"), 16., c.warning))
+                                .child("Возобновить")
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.act(
+                                        json!({"action":"change_setting","setting":"pause"}),
+                                        w,
+                                        cx,
+                                    );
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            body = body
+                .child(self.search_field(cx))
+                .child(self.tabs(cx))
+                .child(self.entries(cx));
+        }
+        shell
+            .child(body)
+            .child(self.footer(f32::from(w.viewport_size().width) < 380.))
+            .when(self.local["more"] == true && self.page == "main", |d| {
+                d.child(self.more_menu(cx))
+            })
     }
 }

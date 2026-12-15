@@ -59,3 +59,39 @@ fn finds_all_files_in_a_unicode_drop_list() {
     history.record(payload);
     assert_eq!(history.matches("ПЛЕЙЛИСТ").count(), 1);
 }
+
+#[test]
+fn distinguishes_ambiguous_drop_names_from_explicit_folders_without_disk_access() {
+    fn drop_list(body: &str, wide: bool) -> Payload {
+        let mut bytes = vec![0; 20];
+        bytes[0] = 20;
+        bytes[16] = u8::from(wide);
+        if wide {
+            bytes.extend(body.encode_utf16().flat_map(u16::to_le_bytes));
+        } else {
+            bytes.extend(body.as_bytes());
+        }
+        Payload(vec![Format {
+            kind: Kind::Files,
+            bytes,
+        }])
+    }
+    for wide in [false, true] {
+        assert_eq!(drop_list("c:/path/\0\0", wide).file_flags(), (false, true));
+        assert_eq!(
+            drop_list("c:/path/\0d:/a\0\0", wide).file_flags(),
+            (true, false)
+        );
+        assert_eq!(
+            drop_list("c:/foo и ещё 2\0\0", wide).file_flags(),
+            (false, false)
+        );
+        assert_eq!(drop_list("\0\0", wide).file_flags(), (false, false));
+    }
+    let malformed = Payload(vec![Format {
+        kind: Kind::Files,
+        bytes: vec![0xff; 20],
+    }]);
+    assert_eq!(malformed.file_flags(), (false, false));
+    assert_eq!(text("not a file").file_flags(), (false, false));
+}
