@@ -661,14 +661,16 @@ impl Desktop {
             let id = r["id"].as_u64().unwrap_or_default();
             let pinned = r["pinned"] == true;
             let (path, title, mut detail) = describe(r);
-            if r["kind"] == "image" {
+            let is_image = r["kind"] == "image";
+            if is_image {
                 if let Some(size) = self.local["dimensions"][id.to_string()].as_str() {
                     detail = size.to_owned();
                 }
             }
+            let (width, height) = if is_image { (52., 44.) } else { (38., 36.) };
             let mut preview = div()
-                .w(px(38.))
-                .h(px(36.))
+                .w(px(width))
+                .h(px(height))
                 .flex_shrink_0()
                 .flex()
                 .justify_center()
