@@ -589,13 +589,6 @@ impl App {
             }
             ChangeSetting { setting } if self.visible() => self.change_setting(setting),
             Close => self.hide(true),
-            Drag if self.visible() => unsafe {
-                ReleaseCapture();
-                let mut point: POINT = zeroed();
-                GetCursorPos(&mut point);
-                let packed = ((point.y as u16 as isize) << 16) | (point.x as u16 as isize);
-                PostMessageW(self.hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, packed);
-            },
             Search { query } if self.visible() => {
                 self.query = query.chars().take(512).collect();
                 self.refresh(true);

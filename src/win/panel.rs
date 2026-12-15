@@ -26,7 +26,6 @@ pub enum Command {
     Update,
     ChangeSetting { setting: Setting },
     Close,
-    Drag,
     Search { query: String },
     Filter { view: String },
     Previews { ids: Vec<u64> },

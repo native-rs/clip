@@ -308,7 +308,6 @@ impl Desktop {
             .items_center()
             .h(px(44.))
             .flex_shrink_0()
-            .pl(px(16.))
             .pr(px(10.))
             .gap(px(4.))
             .child(
@@ -318,7 +317,10 @@ impl Desktop {
                     .min_w_0()
                     .flex_1()
                     .h_full()
-                    .cursor_move()
+                    .pl(px(16.))
+                    // Let the OS provide the original nonclient mouse gesture.
+                    // Toolbar buttons are siblings, outside this caption hitbox.
+                    .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
                             .text_size(px(15.))
@@ -333,10 +335,6 @@ impl Desktop {
                             } else {
                                 "Буфер обмена"
                             }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| (this.send)(json!({"action":"drag"}))),
                     ),
             );
         if prefs {
