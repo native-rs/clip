@@ -3,6 +3,9 @@ mod panel;
 mod store;
 mod thumbs;
 mod update;
+// native-rs/bridge @ bf3383b65124828ca213c6b1b1e4d79484c463a4, src/work_area.rs
+#[path = "../../vendor/native-bridge/work_area.rs"]
+mod work_area;
 
 use rust_clipboard::{Entry, Format, History, Kind, Payload};
 use serde::Serialize;
@@ -42,8 +45,8 @@ const COPY_RETRY: usize = 3;
 const UPDATE_TIMER: usize = 4;
 const OPEN_KEY: i32 = 1;
 const NEXT_KEY: i32 = 2;
-const WIDTH: i32 = 440;
-const HEIGHT: i32 = 532;
+const WIDTH: i32 = native_ui::desktop::CLIP_WIDTH as i32;
+const HEIGHT: i32 = 452;
 
 thread_local! {
     static APP:RefCell<Option<App>>=const{RefCell::new(None)};
@@ -582,19 +585,8 @@ impl App {
                 {
                     self.dpi = dpi;
                 }
-                let area = info.rcWork;
-                let width = self.p(WIDTH).min(area.right - area.left);
-                let height = self.p(HEIGHT).min(area.bottom - area.top);
-                let gap = self.p(16);
-                let (x, y) = if saved {
-                    self.position.unwrap()
-                } else {
-                    (area.right - width - gap, area.bottom - height - gap)
-                };
-                self.place(
-                    x.clamp(area.left, (area.right - width).max(area.left)),
-                    y.clamp(area.top, (area.bottom - height).max(area.top)),
-                );
+                let origin = if saved { self.position } else { None };
+                self.place_in(info.rcWork, origin);
             }
             self.open_since = Some(Instant::now());
             if self.demo && std::env::var_os("BUFFER_TEST_REPORT").is_some() {
@@ -610,15 +602,28 @@ impl App {
 
     fn place(&self, x: i32, y: i32) {
         unsafe {
-            let mut width = self.p(WIDTH);
-            let mut height = self.p(HEIGHT);
             let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..zeroed() };
             if GetMonitorInfoW(monitor, &mut info) != 0 {
-                width = width.min(info.rcWork.right - info.rcWork.left);
-                height = height.min(info.rcWork.bottom - info.rcWork.top);
+                self.place_in(info.rcWork, Some((x, y)));
             }
-            SetWindowPos(self.hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+        }
+    }
+
+    fn place_in(&self, area: RECT, origin: Option<(i32, i32)>) {
+        let work = work_area::WorkArea {
+            left: area.left,
+            top: area.top,
+            right: area.right,
+            bottom: area.bottom,
+        };
+        let size = (self.p(WIDTH), self.p(HEIGHT));
+        let Some(p) = work.popup(origin, size, self.p(16)) else {
+            return;
+        };
+        let (width, height) = (p.width, p.height);
+        unsafe {
+            SetWindowPos(self.hwnd, HWND_TOPMOST, p.x, p.y, width, height, SWP_NOACTIVATE);
             // Clip the GPUI surface on systems without DWM rounding.
             let diameter = self.p(16);
             let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);

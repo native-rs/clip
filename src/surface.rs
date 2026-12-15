@@ -16,25 +16,30 @@ impl Render for Hint {
     }
 }
 
-fn metadata(kind: &str, time: u64, bytes: u64) -> String {
+fn metadata(kind: &str, time: u64, bytes: u64) -> (String, String) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default().as_secs();
     let age = match now.saturating_sub(time) {
-        0..=59 => "только что".to_owned(),
-        secs @ 60..=3599 => format!("{} мин назад", secs / 60),
-        secs @ 3600..=86399 => format!("{} ч назад", secs / 3600),
-        secs => format!("{} дн. назад", secs / 86400),
+        0..=59 => "сейчас".to_owned(),
+        secs @ 60..=3599 => format!("{} мин", secs / 60),
+        secs @ 3600..=86399 => format!("{} ч", secs / 3600),
+        secs => format!("{} дн.", secs / 86400),
     };
-    if kind == "image" {
+    let detail = if kind == "image" {
         let size = if bytes >= 1_048_576 {
             format!("{:.1} МБ", bytes as f32 / 1_048_576.)
         } else {
             format!("{} КБ", bytes.div_ceil(1024))
         };
-        format!("{size}  ·  {age}")
+        format!("Изображение  ·  {size}")
     } else {
-        format!("{}  ·  {age}", if kind == "file" { "Файлы" } else { "Текст" })
-    }
+        match kind {
+            "file" => "Файлы",
+            "link" => "Ссылка",
+            _ => "Текст",
+        }.to_owned()
+    };
+    (detail, age)
 }
 
 impl Desktop {
@@ -44,9 +49,9 @@ impl Desktop {
         let c = theme.tokens.colors;
         div().id(id.into()).size(px(28.)).flex_shrink_0().flex().items_center().justify_center()
             .rounded(px(6.)).cursor_pointer()
-            .text_color(gpui_rgb(if selected { c.action_text } else { c.ink }))
-            .when(selected, |d| d.bg(gpui_rgb(c.action)))
-            .hover(move |d| d.bg(gpui_rgb(if selected { c.action_hover } else { c.pressed })))
+            .text_color(gpui_rgb(if selected { c.ink } else { c.muted }))
+            .when(selected, |d| d.bg(gpui_rgb(c.selected)))
+            .hover(move |d| d.bg(gpui_rgb(if selected { c.pressed } else { c.hover })))
             .tooltip(move |_, cx| cx.new(|_| Hint(hint, theme)).into())
             .child(theme.icon(icon))
             .on_click(cx.listener(move |this, _, w, cx| {
@@ -175,11 +180,10 @@ impl Desktop {
         let p = &self.data["paint"];
         let prefs = self.page == "settings";
         let c = self.theme.tokens.colors;
-        let mut head = div().flex().items_center().h(px(48.)).flex_shrink_0()
+        let mut head = div().flex().items_center().h(px(44.)).flex_shrink_0()
             .pl(px(16.)).pr(px(10.)).gap(px(4.))
             .child(div().flex().items_center().flex_1().gap(px(10.)).h_full().cursor_move()
-                .child(self.theme.icon(Icon::Paste))
-                .child(self.heading(if prefs { "Настройки Clip" } else { "Clip" }))
+                .child(self.heading(if prefs { "Настройки Clip" } else { "Буфер обмена" }))
                 .on_mouse_down(MouseButton::Left,
                     cx.listener(|this, _, _, _| (this.send)(json!({"action":"drag"})))));
         if settings["capture"] == true && !prefs {
@@ -256,12 +260,12 @@ impl Desktop {
                 ("all", "Все"),
                 ("pinned", "Важное"),
                 ("text", "Текст"),
-                ("image", "Фото"),
+                ("image", "Изображения"),
                 ("file", "Файлы"),
                 ("queue", "Очередь"),
             ] {
                 let active = p["view"] == id;
-                tabs = tabs.child(div().id(id).flex().h(px(28.)).px(px(10.)).items_center()
+                tabs = tabs.child(div().id(id).flex().h(px(28.)).px(px(6.)).items_center()
                     .text_size(px(12.)).rounded(px(6.)).cursor_pointer()
                     .text_color(gpui_rgb(if active { c.ink } else { c.muted }))
                     .when(active, |d| d.bg(gpui_rgb(c.selected)).font_weight(FontWeight::SEMIBOLD))
@@ -302,12 +306,19 @@ impl Desktop {
                         }),
                     );
                 let kind = r["kind"].as_str().unwrap_or("text");
+                let title = r["title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+                let kind = if kind == "text" && (title.starts_with("https://") || title.starts_with("http://")) {
+                    "link"
+                } else {
+                    kind
+                };
                 let icon = match kind {
                     "file" => Icon::Folder,
                     "image" => Icon::View,
+                    "link" => Icon::Share,
                     _ => Icon::Paste,
                 };
-                let mut thumbnail = div().size(px(40.)).flex_shrink_0().flex()
+                let mut thumbnail = div().size(px(f32::from(native_ui::desktop::CLIP_THUMBNAIL))).flex_shrink_0().flex()
                     .items_center().justify_center().rounded(px(6.)).overflow_hidden()
                     .bg(gpui_rgb(c.canvas)).text_color(gpui_rgb(c.muted));
                 if let Some(pic) = self.previews.get(&id) {
@@ -315,10 +326,11 @@ impl Desktop {
                 } else {
                     thumbnail = thumbnail.child(self.theme.icon(icon));
                 }
-                let title = r["title"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
-                let detail = metadata(kind, r["time"].as_u64().unwrap_or_default(), r["bytes"].as_u64().unwrap_or_default());
-                row = row.h(px(60.)).px(px(8.)).gap(px(10.)).child(thumbnail)
+                let (detail, age) = metadata(kind, r["time"].as_u64().unwrap_or_default(), r["bytes"].as_u64().unwrap_or_default());
+                row = row.h(px(f32::from(self.theme.tokens.metrics.two_line_row_height)))
+                    .flex_shrink_0().px(px(6.)).py(px(6.)).gap(px(8.)).child(thumbnail)
                     .child(self.labels(title, detail))
+                    .child(self.caption(age).flex_shrink_0())
                     .child(div().flex().gap(px(2.)).items_center()
                         .child(self.tool(format!("pin-{id}"), Icon::Pin, if pinned { "Открепить" } else { "Закрепить" },
                             pinned, json!({"action":"toggle_pin","id":id}), cx))
@@ -330,9 +342,9 @@ impl Desktop {
         let queue = p["queue"].as_u64().unwrap_or_default();
         let left = if !status.is_empty() { status.to_owned() }
             else if prefs { format!("Clip {}", env!("CARGO_PKG_VERSION")) }
-            else { format!("Записей · {}", p["rows"].as_array().map_or(0, Vec::len)) };
+            else { "↑ ↓   Выбрать".to_owned() };
         let right = if queue > 0 { format!("Очередь · {queue}") }
             else if prefs { "Esc  Назад".to_owned() } else { "Enter  Копировать".to_owned() };
-        shell.child(pane).child(self.theme.status_bar(left, right).flex_shrink_0().bg(gpui_rgb(c.paper)))
+        shell.child(pane).child(self.theme.status_bar(left, right).flex_shrink_0().bg(gpui_rgb(c.canvas)))
     }
 }
