@@ -55,9 +55,15 @@ foreach ($path in @(
     if (Test-Path -LiteralPath $path) { throw "Existing component state refused: $path" }
 }
 $arp = "HKCU:\$uninstallBase\$expectedArp"
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$runKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 function Buffer-Startup {
-    Get-ItemPropertyValue -LiteralPath $runKey -Name 'Buffer' -ErrorAction SilentlyContinue
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runKey,$false)
+    if ($null -eq $key) { return $false }
+    try {
+        # Missing values are normal; a present value must be refused even if it is empty.
+        # Registry access errors are not interpreted as absence.
+        return $key.GetValueNames() -contains 'Buffer'
+    } finally { $key.Dispose() }
 }
 if (Buffer-Startup) { throw 'Existing Clip startup entry; this is not a clean pilot desktop.' }
 $recipe = Get-Content setup.json -Raw -Encoding utf8 | ConvertFrom-Json
@@ -169,6 +175,24 @@ function Invoke-Owned([string]$File,[string[]]$Arguments,[string]$What) {
     try { Wait-Exit $p $What }
     finally { if (!$p.HasExited) { $p.Kill() } }
 }
+function Pack-Fixture([string]$Manifest,[string]$Payload,[string]$Output) {
+    # native-setup is a GUI-subsystem executable, also when invoked as a packer.
+    # Wait for this exact invocation before checking its output or deleting scratch.
+    $start = [Diagnostics.ProcessStartInfo]::new($setupExe)
+    $start.UseShellExecute = $false
+    foreach ($arg in @('pack','--manifest',$Manifest,'--payload',$Payload,'--out',$Output,'--program',$setupExe,'--level','5')) {
+        $start.ArgumentList.Add($arg)
+    }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        if (!$process.WaitForExit(120000)) { throw 'V3 package tool did not finish in 120 seconds' }
+        if ($process.ExitCode -ne 0) { throw "V3 package tool exited with code $($process.ExitCode)" }
+        if (!(Test-Path -LiteralPath $Output -PathType Leaf)) { throw 'V3 package tool created no installer' }
+    } finally {
+        if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
+        $process.Dispose()
+    }
+}
 function Sha256([string]$File) { (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() }
 function Same-Path([string]$A,[string]$B) {
     [string]::Equals([IO.Path]::GetFullPath($A),[IO.Path]::GetFullPath($B),[StringComparison]::OrdinalIgnoreCase)
@@ -219,8 +243,7 @@ try {
     Copy-Item -LiteralPath 'assets/Inter-OFL.txt' -Destination (Join-Path $stage 'Inter-LICENSE.txt')
     $manifestPath = Join-Path $work 'setup.json'
     [IO.File]::WriteAllText($manifestPath,($recipe | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
-    & $setupExe pack --manifest $manifestPath --payload $stage --out $asset --level 5
-    if ($LASTEXITCODE -or !(Test-Path -LiteralPath $asset -PathType Leaf)) { throw 'V3 package did not build' }
+    Pack-Fixture $manifestPath $stage $asset
     $details.sha256 = @{ sdk_program=(Sha256 $setupExe); payload_exe=$binaryHash; installer=(Sha256 $asset); manifest=(Sha256 $manifestPath) }
 
     $dialog = Start-Process $asset -PassThru
