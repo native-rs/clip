@@ -90,7 +90,7 @@ impl Formats {
         Ok((!formats.is_empty()).then_some(Payload(formats)))
     }
 
-    pub fn write(self, window: HWND, payload: &Payload, plain: bool) -> Result<(), ()> {
+    pub fn write(self, window: HWND, payload: &Payload, plain: bool) -> Result<u32, ()> {
         let mut data = Vec::new();
         let known = self.known();
         for format in &payload.0 {
@@ -136,7 +136,11 @@ impl Formats {
                 wrote = true;
             }
         }
-        if wrote { Ok(()) } else { Err(()) }
+        if wrote {
+            Ok(unsafe { GetClipboardSequenceNumber() })
+        } else {
+            Err(())
+        }
     }
 }
 
@@ -223,6 +227,8 @@ impl Drop for Memory {
 }
 
 pub struct Preview {
+    pub width: u32,
+    pub height: u32,
     pub data: String,
 }
 
@@ -283,6 +289,8 @@ pub fn preview(payload: &Payload) -> Option<Preview> {
         )
         .ok()?;
     Some(Preview {
+        width: image.width(),
+        height: image.height(),
         data: format!("data:image/png;base64,{}", STANDARD.encode(encoded)),
     })
 }

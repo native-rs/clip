@@ -8,6 +8,7 @@ use native_ui::{
     Button, ColorScheme, Icon, Interaction,
     gpui_kit::{NativeTheme, gpui_rgb},
 };
+#[cfg(windows)]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 
@@ -46,12 +47,15 @@ fn palette(theme: &str, w: &Window) -> NativeTheme {
     })
 }
 impl Desktop {
-    fn new(
+    pub(crate) fn new(
         placeholder: &'static str,
         start: Start,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(not(windows))]
+        let hwnd = 0; // Off-screen GPUI visual tests use a channel, never a Win32 host.
+        #[cfg(windows)]
         let hwnd = match HasWindowHandle::window_handle(w)
             .expect("native window handle")
             .as_raw()

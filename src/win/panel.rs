@@ -16,7 +16,10 @@ pub enum Setting {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Command {
     Copy { id: u64 },
+    Paste { id: u64 },
     Capture,
+    Remove { id: u64 },
+    UndoRemove,
     TogglePin { id: u64 },
     EntryMenu { id: u64, x: i32, y: i32 },
     Settings,

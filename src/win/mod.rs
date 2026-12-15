@@ -1,5 +1,6 @@
 mod clip;
 mod panel;
+mod paste;
 mod store;
 mod thumbs;
 mod update;
@@ -20,7 +21,10 @@ use std::time::Instant;
 use windows_sys::{
     Win32::{
         Foundation::*,
-        Graphics::Gdi::*,
+        Graphics::{
+            Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute},
+            Gdi::*,
+        },
         System::{DataExchange::*, LibraryLoader::*, Registry::*, Threading::*},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -46,12 +50,16 @@ const UPDATE_TIMER: usize = 4;
 const OPEN_KEY: i32 = 1;
 const NEXT_KEY: i32 = 2;
 const WIDTH: i32 = native_ui::desktop::CLIP_WIDTH as i32;
-const HEIGHT: i32 = 452;
+// Header, search, tabs and margins, five 54 DIP rows plus insets, shortcuts.
+const HEIGHT: i32 = 44 + 32 + 44 + 282 + 38;
+const CORNER_RADIUS: i32 = native_ui::Theme::LIGHT.metrics.window_radius as i32;
 
 thread_local! {
     static APP:RefCell<Option<App>>=const{RefCell::new(None)};
     static HOOK_WINDOW:Cell<HWND>=const{Cell::new(null_mut())};
     static OPEN_ON_START: Cell<bool> = const { Cell::new(false) };
+    // Cache the actual window geometry: SetWindowRgn can dispatch window messages.
+    static SHAPED: Cell<Option<(HWND, i32, i32, i32)>> = const { Cell::new(None) };
     static SWALLOW_V:Cell<bool>=const{Cell::new(false)};
 }
 fn wide(s: &str) -> Vec<u16> {
@@ -156,6 +164,14 @@ pub fn run() {
                 let hwnd = target as HWND;
                 let (panel, send, updates) = panel::Panel::new(target);
                 SetWindowSubclass(hwnd, Some(subclass), 1, 0);
+                // DWM may decline to round a frameless popup or a VM window.
+                // Keep its native preference as a best-effort fallback.
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    (&DWMWCP_ROUND as *const i32).cast(),
+                    size_of::<i32>() as u32,
+                );
                 let mut app = App::new(hwnd, demo, panel);
                 if !demo {
                     app.paused = pause.unwrap_or(false);
@@ -237,7 +253,45 @@ unsafe extern "system" fn subclass(
                 return value;
             }
         }
-        DefSubclassProc(hwnd, msg, wp, lp)
+        let result = DefSubclassProc(hwnd, msg, wp, lp);
+        if matches!(msg, WM_SIZE | WM_DPICHANGED) {
+            sync_corner_region(hwnd);
+        }
+        result
+    }
+}
+
+fn sync_corner_region(hwnd: HWND) {
+    unsafe {
+        let mut rect: RECT = zeroed();
+        if IsIconic(hwnd) != 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+            return;
+        }
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let dpi = match GetDpiForWindow(hwnd) {
+            0 => 96,
+            dpi => dpi as i32,
+        };
+        let diameter = (2 * CORNER_RADIUS * dpi + 48) / 96;
+        let key = Some((hwnd, width, height, diameter));
+        SHAPED.with(|applied| {
+            let previous = applied.replace(key);
+            if previous == key {
+                return;
+            }
+            // Coordinates are relative to the whole HWND, not its client
+            // area. Right and bottom of the region are exclusive.
+            let region = CreateRoundRectRgn(0, 0, width, height, diameter, diameter);
+            if region.is_null() || SetWindowRgn(hwnd, region, IsWindowVisible(hwnd)) == 0 {
+                applied.set(previous);
+                if !region.is_null() {
+                    DeleteObject(region);
+                }
+            }
+        });
     }
 }
 
@@ -274,6 +328,9 @@ struct Row {
     bytes: usize,
     pinned: bool,
     kind: View,
+    many: bool,
+    folder: bool,
+    paste: bool,
 }
 
 #[derive(Serialize)]
@@ -300,13 +357,16 @@ struct Restore {
     id: u64,
     plain: bool,
     queue: bool,
+    paste: Option<paste::Target>,
     attempts: u8,
 }
 struct App {
     hwnd: HWND,
     old_focus: HWND,
+    paste_target: Option<paste::Target>,
     ui: Option<panel::Panel>,
     history: History,
+    removed: Option<(usize, Entry, Option<usize>)>,
     writer: Option<store::Writer>,
     formats: clip::Formats,
     images: thumbs::Thumbnails,
@@ -351,8 +411,10 @@ impl App {
         Self {
             hwnd,
             old_focus: null_mut(),
+            paste_target: None,
             ui: Some(ui),
             history: data.unwrap_or_default(),
+            removed: None,
             writer,
             formats: clip::Formats::register(),
             images: thumbs::Thumbnails::new(move || unsafe {
@@ -494,7 +556,10 @@ impl App {
         use panel::Command::*;
         match cmd {
             Copy { id } if self.visible() && self.entry(id).is_some() => {
-                self.start_copy(id, false, false)
+                self.start_copy(id, false, false, false)
+            }
+            Paste { id } if self.visible() && self.entry(id).is_some() => {
+                self.start_copy(id, false, false, true)
             }
             EntryMenu { id, x, y } if self.visible() && self.entry(id).is_some() => {
                 let mut point = POINT {
@@ -506,6 +571,8 @@ impl App {
                 }
                 self.menu(Some(id), Some(point));
             }
+            Remove { id } if self.visible() => self.remove_entry(id),
+            UndoRemove if self.visible() => self.undo_remove(),
             TogglePin { id } if self.visible() && self.entry(id).is_some() => self.toggle_pin(id),
             Capture if self.visible() && !self.demo => {
                 if self.can_capture() {
@@ -559,6 +626,11 @@ impl App {
             let foreground = GetForegroundWindow();
             if foreground != self.hwnd && IsChild(self.hwnd, foreground) == 0 {
                 self.old_focus = foreground;
+                self.paste_target = if !self.demo {
+                    paste::Target::capture(foreground)
+                } else {
+                    None
+                };
             }
             self.status = "";
             if !self.demo && !self.paused && self.sequence != GetClipboardSequenceNumber() {
@@ -624,16 +696,13 @@ impl App {
         let (width, height) = (p.width, p.height);
         unsafe {
             SetWindowPos(self.hwnd, HWND_TOPMOST, p.x, p.y, width, height, SWP_NOACTIVATE);
-            // Clip the GPUI surface on systems without DWM rounding.
-            let diameter = self.p(16);
-            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
-            if !region.is_null() && SetWindowRgn(self.hwnd, region, 1) == 0 {
-                DeleteObject(region);
-            }
         }
+        sync_corner_region(self.hwnd);
     }
 
     fn hide(&mut self, focus: bool) {
+        self.removed = None;
+        self.paste_target = None;
         self.pending = None;
         self.open_since = None;
         self.requested_previews.clear();
@@ -657,10 +726,10 @@ impl App {
             self.status
         } else if self.disk_error {
             "Ошибка хранилища"
-        } else if self.paused {
-            "Запись приостановлена"
         } else if !self.listen && !self.demo {
             "Буфер Windows недоступен"
+        } else if self.removed.is_some() {
+            "Запись удалена · Ctrl+Z — вернуть"
         } else if self.hook.is_null() && self.fallback {
             "Ctrl+Alt+V  ·  открыть историю"
         } else {
@@ -689,12 +758,19 @@ impl App {
                     || self.view == kind
                     || (self.view == View::Pinned && record.pinned)
                     || (self.view == View::Queue && self.queue.contains(&record.id));
-                allowed.then(|| Row {
+                if !allowed {
+                    return None;
+                }
+                let (many, folder) = record.payload.file_flags();
+                Some(Row {
                     id: record.id,
                     title: record.label.trim().chars().take(240).collect(),
                     time: record.timestamp,
                     bytes: record.payload.size(),
                     pinned: record.pinned,
+                    many,
+                    folder,
+                    paste: self.can_paste(&record.payload),
                     kind,
                 })
             })
@@ -725,8 +801,35 @@ impl App {
         self.push(false, false);
     }
 
+    // A single, in-memory undo slot. Never retain deleted clipboard data after
+    // dismissal, clearing history, or another mutation of the history.
+    fn remove_entry(&mut self, id: u64) {
+        let Some(index) = self.history.entries.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        let queue_index = self.queue.iter().position(|&key| key == id);
+        let entry = self.history.entries.remove(index);
+        self.removed = Some((index, entry, queue_index));
+        self.prune_queue();
+        self.persist();
+        self.refresh(false);
+    }
+
+    fn undo_remove(&mut self) {
+        let Some((index, entry, queued)) = self.removed.take() else {
+            return;
+        };
+        if let Some(position) = queued {
+            self.queue.insert(position.min(self.queue.len()), entry.id);
+        }
+        self.history.entries.insert(index.min(self.history.entries.len()), entry);
+        self.persist();
+        self.refresh(false);
+    }
+
     fn toggle_pin(&mut self, id: u64) {
         if self.history.toggle_pin(id) {
+            self.removed = None;
             self.persist();
             self.redraw();
         }
@@ -820,6 +923,7 @@ impl App {
                 self.redraw();
             }
             Clear => {
+                self.removed = None;
                 self.history.clear_unpinned();
                 self.prune_queue();
                 self.persist();
@@ -869,7 +973,7 @@ impl App {
             .filter_map(|id| {
                 self.images
                     .get(id)
-                    .map(|preview| (id, preview.data.as_str()))
+                    .map(|preview| (id, preview.data.as_str(), preview.width, preview.height))
             })
             .collect();
         if !results.is_empty() {
@@ -891,6 +995,7 @@ impl App {
                     self.sequence = sequence;
                     KillTimer(self.hwnd, CLIP_RETRY);
                     if let Some(payload) = data {
+                        self.removed = None;
                         self.history.record(payload);
                         self.prune_queue();
                         self.persist();
@@ -923,7 +1028,7 @@ impl App {
     fn next(&mut self) {
         self.prune_queue();
         if let Some(&id) = self.queue.front() {
-            self.start_copy(id, false, true);
+            self.start_copy(id, false, true, false);
         } else {
             self.show();
             self.view = View::Queue;
@@ -931,11 +1036,25 @@ impl App {
         }
     }
 
-    fn start_copy(&mut self, id: u64, plain: bool, queue: bool) {
+    fn can_paste(&self, payload: &Payload) -> bool {
+        self.paste_target.is_some_and(|target| match payload.category() {
+            Kind::Text => payload.format(Kind::Text).is_some(),
+            Kind::Dib | Kind::DibV5 | Kind::Png if target.rich => {
+                payload.format(Kind::Dib).is_some() || payload.format(Kind::DibV5).is_some()
+            }
+            _ => false,
+        })
+    }
+
+    fn start_copy(&mut self, id: u64, plain: bool, queue: bool, paste: bool) {
+        let paste = self.paste_target.filter(|_| {
+            paste && self.entry(id).is_some_and(|entry| self.can_paste(&entry.payload))
+        });
         self.pending = Some(Restore {
             id,
             plain,
             queue,
+            paste,
             attempts: 0,
         });
         self.restore();
@@ -945,22 +1064,24 @@ impl App {
         let Some(mut pending) = self.pending.take() else {
             return;
         };
-        let ok = self.entry(pending.id).is_some_and(|entry| {
+        let restored = self.entry(pending.id).and_then(|entry| {
             if !self.demo {
-                return self
-                    .formats
-                    .write(self.hwnd, &entry.payload, pending.plain)
-                    .is_ok();
+                return self.formats.write(self.hwnd, &entry.payload, pending.plain).ok();
             }
             std::env::var_os("BUFFER_TEST_COPY")
                 .is_none_or(|path| std::fs::write(path, &entry.label).is_ok())
+                .then_some(0)
         });
-        if ok {
+        if let Some(sequence) = restored {
             if pending.queue && self.queue.front() == Some(&pending.id) {
                 self.queue.pop_front();
             }
             self.status = "";
+            let may_paste = unsafe { GetForegroundWindow() == self.hwnd };
             self.hide(true);
+            if let Some(target) = pending.paste.filter(|_| may_paste && sequence != 0) {
+                target.paste(self.hwnd, sequence);
+            }
         } else if pending.attempts < 16 && self.entry(pending.id).is_some() {
             pending.attempts += 1;
             self.pending = Some(pending);
@@ -1053,7 +1174,7 @@ impl App {
                 6 => self.change_setting(panel::Setting::Exit),
                 20 => {
                     if let Some(id) = entry {
-                        self.start_copy(id, true, false);
+                        self.start_copy(id, true, false, false);
                     }
                 }
                 21 => {
@@ -1073,10 +1194,7 @@ impl App {
                 }
                 23 => {
                     if let Some(id) = entry {
-                        self.history.remove(id);
-                        self.prune_queue();
-                        self.persist();
-                        self.refresh(false);
+                        self.remove_entry(id);
                     }
                 }
                 _ => {}

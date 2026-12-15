@@ -52,9 +52,14 @@ impl Payload {
         match self.category() {
             Kind::Files => {
                 let paths = self.files();
-                let first = paths
-                    .first()
-                    .map_or("Файлы", |s| s.rsplit(['\\', '/']).next().unwrap_or(s));
+                let first = paths.first().map_or("Файлы", |s| {
+                    let name = s.trim_end_matches(['\\', '/']);
+                    if name.is_empty() {
+                        s.as_str()
+                    } else {
+                        name.rsplit(['\\', '/']).next().unwrap_or(name)
+                    }
+                });
                 if paths.len() <= 1 {
                     first.into()
                 } else {
@@ -73,6 +78,37 @@ impl Payload {
                 },
             ),
         }
+    }
+
+    /// Return (multiple items, explicit directory) without probing disk or network paths.
+    /// CF_HDROP doesn't include attributes. A path without a final separator is ambiguous.
+    pub fn file_flags(&self) -> (bool, bool) {
+        let Some(data) = self.format(Kind::Files).filter(|data| data.len() >= 20) else {
+            return (false, false);
+        };
+        let start = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+        let Some(body) = data.get(start..) else {
+            return (false, false);
+        };
+        let width = if data[16..20] == [0; 4] { 1 } else { 2 };
+        let mut units = body.chunks_exact(width);
+        let mut last = 0;
+        for chunk in &mut units {
+            let code = if width == 2 {
+                u16::from_le_bytes([chunk[0], chunk[1]])
+            } else {
+                u16::from(chunk[0])
+            };
+            if code == 0 {
+                break;
+            }
+            last = code;
+        }
+        let many = last != 0
+            && units
+                .next()
+                .is_some_and(|chunk| chunk.iter().any(|b| *b != 0));
+        (many, !many && matches!(last, 47 | 92))
     }
 
     pub fn files(&self) -> Vec<String> {
