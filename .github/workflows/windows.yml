@@ -102,6 +102,23 @@ jobs:
           name: clip-window
           path: desktop.png
           if-no-files-found: error
+      - name: Test native caption drag and measure window edges
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        shell: pwsh
+        run: |
+          $failures = @()
+          foreach ($theme in 'light','dark') {
+            try { ./visual-tests/verify-window.ps1 -Theme $theme -RequireClientFit }
+            catch { $failures += "${theme}: $_" }
+          }
+          if ($failures.Count) { throw ($failures -join "`n") }
+      - uses: actions/upload-artifact@v5
+        if: always() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'))
+        with:
+          name: clip-window-chrome
+          path: |
+            target/clip-window-check/*.png
+            target/clip-window-check/*geometry.json
       - name: Get the native. installer
         id: setup-tool
         uses: actions/cache@v4
