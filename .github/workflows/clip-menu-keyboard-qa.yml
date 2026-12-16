@@ -1,0 +1,77 @@
+name: Clip focused keyboard QA
+on:
+  push:
+    branches: [qa/clip-menu-win-gui-77e10cd]
+permissions:
+  contents: read
+jobs:
+  clip:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: qa-driver
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: candidate
+          ref: 77e10cd668bc0460c5d324acdbc724dd6f29e587
+          persist-credentials: false
+      - name: Build exact Clip candidate (one Windows binary; no packaging)
+        working-directory: candidate
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($actual -ne '77e10cd668bc0460c5d324acdbc724dd6f29e587') { throw "Unexpected source revision $actual" }
+          rustc --version
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify PE version resource
+        working-directory: candidate
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force ../keyboard-evidence
+          $exe = 'target/release/rust-clipboard.exe'
+          $v = (Get-Item $exe).VersionInfo
+          $expected = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $fixedFile = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)"
+          $fixedProduct = "$($v.ProductMajorPart).$($v.ProductMinorPart).$($v.ProductBuildPart).$($v.ProductPrivatePart)"
+          @{revision=(git rev-parse HEAD); artifactSha256=(Get-FileHash $exe -Algorithm SHA256).Hash; file=$v.FileVersion; product=$v.ProductVersion; fixedFile=$fixedFile; fixedProduct=$fixedProduct; expected=$expected} | ConvertTo-Json | Tee-Object "$out/pe.json"
+          if ($v.FileVersion -ne $expected -or $v.ProductVersion -ne $expected -or $fixedFile -ne "$expected.0" -or $fixedProduct -ne "$expected.0") { throw 'Incorrect PE version resource' }
+      - name: Type Win+V and navigate search/menu on synthetic clipboard only
+        if: success()
+        working-directory: candidate
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force ../keyboard-evidence
+          $errors = @()
+          foreach ($theme in 'light','dark') {
+            try {
+              pwsh -NoLogo -NoProfile -STA -File ../qa-driver/visual-tests/qa-menu-keyboard.ps1 -Executable target/release/rust-clipboard.exe -Theme $theme -OutputDirectory $out
+              if ($LASTEXITCODE) { throw "Keyboard probe exited with $LASTEXITCODE" }
+            } catch { $errors += "${theme}: $_" }
+          }
+          if ($errors.Count) { throw ($errors -join "`n") }
+      - name: Existing caption drag and shape regression in both themes
+        if: always() && hashFiles('candidate/target/release/rust-clipboard.exe') != ''
+        working-directory: candidate
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force ../geometry-evidence
+          $errors = @()
+          foreach ($theme in 'light','dark') {
+            try { ./visual-tests/verify-window.ps1 -Theme $theme -OutputDirectory $out -RequireClientFit }
+            catch { $errors += "${theme}: $_" }
+          }
+          if ($errors.Count) { throw ($errors -join "`n") }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: clip-focused-windows-evidence
+          path: |
+            keyboard-evidence/*.png
+            keyboard-evidence/*.json
+            geometry-evidence/*.png
+            geometry-evidence/*geometry.json
+          if-no-files-found: warn
