@@ -1,0 +1,52 @@
+name: Clip 0.9.5 versus 0.9.6 hotkey diagnosis on exact packages
+on:
+  push:
+    branches: [qa/clip-096-hotkey-diagnosis]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Pin production candidate and copy isolated QA driver
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor 'cf6b6dabdcad4b1564734b92ae7461d0e6148b75' HEAD
+          if ($LASTEXITCODE) { throw 'Unknown candidate ancestor' }
+          $paths = @(git diff --name-only 'cf6b6dabdcad4b1564734b92ae7461d0e6148b75' HEAD)
+          $expected = @('.github/workflows/clip-upgrade-asset-replay.yml','visual-tests/qa-exact-096-upgrade.ps1')
+          if ($LASTEXITCODE -or (Compare-Object $paths $expected)) { throw "Unexpected QA-driver paths: $paths" }
+          $driver = Join-Path $env:RUNNER_TEMP 'verify-clip-upgrade.ps1'
+          Copy-Item visual-tests/qa-exact-096-upgrade.ps1 $driver
+          git -c advice.detachedHead=false checkout --detach 'cf6b6dabdcad4b1564734b92ae7461d0e6148b75'
+          if ($LASTEXITCODE -or (git rev-parse HEAD) -ne 'cf6b6dabdcad4b1564734b92ae7461d0e6148b75') { throw 'Could not pin candidate' }
+          "CLIP_EXACT_UPGRADE_DRIVER=$driver" >> $env:GITHUB_ENV
+      - uses: actions/download-artifact@v6
+        with:
+          name: clip-setup-windows-x64
+          path: dist
+          run-id: 49820632798
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: dist/packages
+          run-id: 49820632798
+          github-token: ${{ github.token }}
+      - name: Compare before/after app HWND and prove independent history recall after upgrade
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File $env:CLIP_EXACT_UPGRADE_DRIVER
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: clip-exact-before-after-hotkey-and-history-diagnosis
+          path: upgrade-evidence/*.json
+          if-no-files-found: warn
