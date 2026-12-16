@@ -23,6 +23,9 @@ pub struct Desktop {
     pub query: Entity<InputState>,
     pub scroll: ScrollHandle,
     pub focus: FocusHandle,
+    pub more_focus: FocusHandle,
+    pub menu_focus: FocusHandle,
+    pub more_selected: Option<crate::surface::more_keys::MoreItem>,
     pub selected: usize,
     pub page: String,
     pub search: String,
@@ -67,6 +70,9 @@ impl Desktop {
         cx.set_global(theme);
         let query = cx.new(|cx| InputState::new(placeholder, cx));
         let focus = cx.focus_handle();
+        let more_focus = cx.focus_handle();
+        let menu_focus = cx.focus_handle();
+        let search_focus = query.read(cx).focus_handle(cx);
         if placeholder.is_empty() {
             w.focus(&focus, cx);
         } else {
@@ -86,6 +92,18 @@ impl Desktop {
             }),
             cx.observe_window_appearance(w, |this, w, cx| {
                 this.sync_theme(w, cx);
+            }),
+            cx.on_focus_in(&search_focus, w, |_, _, cx| cx.notify()),
+            cx.on_focus_out(&search_focus, w, |_, _, _, cx| cx.notify()),
+            cx.on_focus_out(&menu_focus, w, |this, _, _, cx| {
+                this.dismiss_more();
+                cx.notify();
+            }),
+            cx.observe_window_activation(w, |this, w, cx| {
+                if !w.is_window_active() && this.local["more"] == true {
+                    this.dismiss_more();
+                }
+                cx.notify();
             }),
         ];
         let (send, events) = start(hwnd);
@@ -109,6 +127,9 @@ impl Desktop {
             hwnd,
             query,
             focus,
+            more_focus,
+            menu_focus,
+            more_selected: None,
             send,
             selected: 0,
             page: "main".into(),
@@ -272,6 +293,7 @@ impl Render for Desktop {
             .window_surface()
             .bg(gpui_rgb(self.theme.tokens.colors.canvas))
             .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.notify()))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.modifiers.control
                     && e.keystroke.key == "f"
@@ -279,6 +301,7 @@ impl Render for Desktop {
                     && this.page != "settings"
                     && this.page != "core"
                 {
+                    this.dismiss_more();
                     this.query.update(cx, |q, cx| {
                         q.focus(w, cx);
                         q.select_all(w, cx);
