@@ -14,19 +14,22 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
-      - name: Compile resources
-        run: |
-          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          Push-Location assets
-          & $rc.FullName /nologo /fo buffer.res buffer.rc
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          Pop-Location
       - name: Check native UI dependencies
         run: |
           $desktop = cargo tree --locked -e normal
           if ($LASTEXITCODE -or !($desktop -match 'gpui v0\.3') -or ($desktop -match '(wry|webview2-com) v')) { throw 'Expected GPUI desktop dependencies' }
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - name: Verify the embedded version matches Cargo
+        shell: pwsh
+        run: |
+          $cargo = (cargo metadata --offline --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'rust-clipboard'
+          if ($LASTEXITCODE -or !$cargo.version) { throw 'Could not read the Clip package version' }
+          $pe = (Get-Item target/release/rust-clipboard.exe).VersionInfo
+          if ($pe.FileVersion -ne $cargo.version -or $pe.ProductVersion -ne $cargo.version) {
+            throw "Wrong version resource: '$($pe.FileVersion)'/'$($pe.ProductVersion)', expected '$($cargo.version)'"
+          }
       - name: Build and verify setup
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
