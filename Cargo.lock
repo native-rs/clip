@@ -4019,6 +4019,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "bincode",
+ "find-msvc-tools",
  "gpui",
  "gpui_platform",
  "image",
