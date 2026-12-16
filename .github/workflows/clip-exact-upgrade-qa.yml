@@ -14,11 +14,15 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 4
       - name: Pin exact production tree and separate the QA driver
         shell: pwsh
         run: |
-          $actual = git rev-parse 'HEAD^'
-          if ($actual -ne 'cf6b6dabdcad4b1564734b92ae7461d0e6148b75') { throw "QA-driver parent must be exact Clip candidate, not $actual" }
+          git merge-base --is-ancestor 'cf6b6dabdcad4b1564734b92ae7461d0e6148b75' HEAD
+          if ($LASTEXITCODE) { throw 'QA driver does not descend from exact candidate' }
+          $paths = @(git diff --name-only 'cf6b6dabdcad4b1564734b92ae7461d0e6148b75' HEAD | Sort-Object)
+          $expected = @('.github/workflows/clip-exact-upgrade-qa.yml','visual-tests/qa-exact-096-upgrade.ps1')
+          if ($LASTEXITCODE -or (Compare-Object $paths $expected)) { throw "Unexpected QA-driver paths: $paths" }
           $driver = Join-Path $env:RUNNER_TEMP 'verify-clip-upgrade.ps1'
           Copy-Item visual-tests/qa-exact-096-upgrade.ps1 $driver
           # Actual Cargo/build/install inputs are exactly the production candidate.
