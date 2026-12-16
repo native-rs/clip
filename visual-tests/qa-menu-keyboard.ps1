@@ -59,12 +59,12 @@ function Key([IntPtr]$Owner,[int]$VKey,[int]$Modifier=0) {
     }
     Start-Sleep -Milliseconds 240
 }
-function Run-Length($Image,[int]$X1,[int]$X2,[int]$Y1,[int]$Y2,[int]$Shade) {
+function Run-Length($Image,[int]$X1,[int]$X2,[int]$Y1,[int]$Y2,[int]$Shade,[switch]$Vertical) {
     $max = 0
     for ($y=$Y1; $y -lt $Y2; $y++) {
         $run = 0
         for ($x=$X1; $x -lt $X2; $x++) {
-            $px = $Image.GetPixel($x,$y)
+            $px = if ($Vertical) { $Image.GetPixel($y,$x) } else { $Image.GetPixel($x,$y) }
             if ([Math]::Abs($px.R-$Shade) -le 3 -and [Math]::Abs($px.G-$Shade) -le 3 -and [Math]::Abs($px.B-$Shade) -le 3) {
                 ++$run
                 if ($run -gt $max) { $max = $run }
@@ -88,17 +88,34 @@ function Capture([string]$Step,[string]$Focus='') {
         $shade = if ($Theme -eq 'dark') { 200 } else { 61 } # Design tokens #C8C8C8/#3D3D3D
         $search = Run-Length $im ([int](26*$scale)) ([int](176*$scale)) ([int](44*$scale)) ([int](77*$scale)) $shade
         $more = Run-Length $im ($width-[int](77*$scale)) ($width-[int](46*$scale)) ([int](5*$scale)) ([int](40*$scale)) $shade
+        # Require the full row-specific outline: a long horizontal edge with two
+        # vertical menu edges. The search outline crosses menu0 in y, but its
+        # vertical edges are far outside these menu-relative x bounds.
         $menu = @(0..4 | ForEach-Object {
             $i = $_
-            Run-Length $im ($width-[int](263*$scale)) ($width-[int](60*$scale)) ([int]((44+32*$i)*$scale)) ([int]((76+32*$i)*$scale)) $shade
+            $top = [int]((44+32*$i)*$scale)
+            $bottom = [int]((76+32*$i)*$scale)
+            $centerTop = [int]((52+32*$i)*$scale)
+            $centerBottom = [int]((69+32*$i)*$scale)
+            $horizontal = Run-Length $im ($width-[int](263*$scale)) ($width-[int](60*$scale)) $top $bottom $shade
+            $left = Run-Length $im $centerTop $centerBottom ($width-[int](280*$scale)) ($width-[int](270*$scale)) $shade -Vertical
+            $right = Run-Length $im $centerTop $centerBottom ($width-[int](55*$scale)) ($width-[int](45*$scale)) $shade -Vertical
+            [pscustomobject]@{horizontal=$horizontal;left=$left;right=$right;row=$i}
         })
         $seen = [Collections.Generic.List[string]]::new()
         if ($search -ge 120*$scale) { $seen.Add('search') }
         if ($more -ge 15*$scale) { $seen.Add('more') }
         for ($i=0; $i -lt 5; $i++) {
-            if ($menu[$i] -ge 175*$scale) { $seen.Add("menu$i") }
+            if ($menu[$i].horizontal -ge 175*$scale -and $menu[$i].left -ge 12*$scale -and $menu[$i].right -ge 12*$scale) { $seen.Add("menu$i") }
         }
-        $entry = [ordered]@{step=$Step; width=$width; height=$height; dpi=[ClipKeyboardQa]::GetDpiForWindow($panel); searchRun=$search; moreRun=$more; menuRuns=$menu; focus=@($seen.ToArray()); expected=$Focus}
+        $historyRect = [Drawing.Rectangle]::new([int](24*$scale),[int](133*$scale),$width-[int](48*$scale),[int](99*$scale))
+        $historyPane = $im.Clone($historyRect,[Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $encoded = [IO.MemoryStream]::new()
+        try {
+            $historyPane.Save($encoded,[Drawing.Imaging.ImageFormat]::Png)
+            $paneHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($encoded.ToArray()))
+        } finally { $encoded.Dispose(); $historyPane.Dispose() }
+        $entry = [ordered]@{step=$Step; width=$width; height=$height; dpi=[ClipKeyboardQa]::GetDpiForWindow($panel); searchRun=$search; moreRun=$more; menuRuns=$menu; historyPaneSha256=$paneHash; focus=@($seen.ToArray()); expected=$Focus}
         $steps.Add($entry)
         if ($Focus -and ($seen.Count -ne 1 -or $seen[0] -ne $Focus)) { throw "$Step expected $Focus, saw $($seen -join ','); search $search, more $more, menu $menu" }
     } finally { $g.Dispose(); $im.Dispose() }
@@ -157,6 +174,7 @@ try {
     $report.winVFocused = $true
     Start-Sleep -Milliseconds 450
     Capture '00-open'
+    $ordinaryHistoryPane = $steps[-1].historyPaneSha256
     Key $panel 0x09  # Tab, search -> More
     Capture '01-tab-more' 'more'
     Key $panel 0x09 0x10 # Shift+Tab -> search
@@ -193,6 +211,8 @@ try {
     Key $panel 0x0D # Queue action does not write the clipboard or insert into the external Edit
     Capture '17-enter-queue-action' 'more'
     Assert-NoCopy 'Enter on Queue'
+    if ($steps[-1].historyPaneSha256 -eq $ordinaryHistoryPane) { throw 'Enter on Queue did not switch away from the generated history rows' }
+    $report.enterAppliedQueue = $true
     Key $panel 0x26 # Up opens at the last item
     Capture '18-up-open-last' 'menu4'
     Key $panel 0x24
@@ -200,6 +220,8 @@ try {
     Key $panel 0x20 # 'Only text' action
     Capture '20-space-text-action' 'more'
     Assert-NoCopy 'Space on Text'
+    if ($steps[-1].historyPaneSha256 -ne $ordinaryHistoryPane) { throw 'Space on Text did not restore the generated text rows after Queue' }
+    $report.spaceAppliedText = $true
     $report.menuActionsLeftClipboardAndExternalEditUnchanged = $true
     # Positive control: normal history Enter copies a generated item (not in popup).
     # If server process integrity excludes external paste, do not claim that path.

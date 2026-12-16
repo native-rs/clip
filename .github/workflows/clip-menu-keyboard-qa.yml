@@ -39,6 +39,12 @@ jobs:
           $fixedProduct = "$($v.ProductMajorPart).$($v.ProductMinorPart).$($v.ProductBuildPart).$($v.ProductPrivatePart)"
           @{revision=(git rev-parse HEAD); artifactSha256=(Get-FileHash $exe -Algorithm SHA256).Hash; file=$v.FileVersion; product=$v.ProductVersion; fixedFile=$fixedFile; fixedProduct=$fixedProduct; expected=$expected} | ConvertTo-Json | Tee-Object "$out/pe.json"
           if ($v.FileVersion -ne $expected -or $v.ProductVersion -ne $expected -or $fixedFile -ne "$expected.0" -or $fixedProduct -ne "$expected.0") { throw 'Incorrect PE version resource' }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: clip-exact-qa-binary-77e10cd
+          path: candidate/target/release/rust-clipboard.exe
+          if-no-files-found: error
+          retention-days: 7
       - name: Type Win+V and navigate search/menu on synthetic clipboard only
         if: success()
         working-directory: candidate
