@@ -57,10 +57,13 @@ jobs:
           Run-Installer (Join-Path $extract 'unins000.exe') $silent
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (!(Test-Path -LiteralPath $iscc)) { throw 'Inno Setup compiler missing' }
-          $compiler=(Get-Item $iscc).VersionInfo.ProductVersion
-          if ($compiler -notmatch '^6\.7\.1(?:\D|$)') { throw "Need original Inno compiler 6.7.1, found $compiler" }
-          & $iscc setup.iss
-          if ($LASTEXITCODE) { throw "Inno failed: $LASTEXITCODE" }
+          $compilerOutput = @(& $iscc setup.iss | Tee-Object -Variable transcript)
+          $status=$LASTEXITCODE
+          $compilerOutput | Write-Host
+          if ($status) { throw "Inno failed: $status" }
+          $versionLine = ($compilerOutput | Select-String -Pattern 'Compiler engine version: Inno Setup (\d+\.\d+\.\d+)').Matches | Select-Object -First 1
+          if (!$versionLine -or $versionLine.Groups[1].Value -ne '6.7.1') { throw "Need original Inno compiler engine 6.7.1; banner matched '$versionLine'" }
+          $compiler=$versionLine.Groups[1].Value
           $newSetup=Get-Item dist/Clip-Setup-0.9.6.exe
           $report=New-Item -ItemType Directory -Force package-evidence
           @{revision=(git rev-parse HEAD); innoCompiler=$compiler; originalSetupSha256=$baseSha; identicalPayloadSha256=$payloadSha; patchedSetupSha256=(Get-FileHash $newSetup.FullName -Algorithm SHA256).Hash} |
