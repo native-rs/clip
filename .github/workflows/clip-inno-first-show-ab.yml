@@ -1,0 +1,87 @@
+name: Clip Inno first-show A/B (one packaging build)
+on:
+  push:
+    branches: [qa/clip-inno-first-show-ab]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inno-ab:
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - name: Pin narrow setup-only patch and separate fixture
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor 'e26fcd6ce0c7fb6e75b88c6b2e307ed1abfb6a15' HEAD
+          if ($LASTEXITCODE) { throw 'Unknown candidate ancestor' }
+          $paths = @(git diff --name-only 'e26fcd6ce0c7fb6e75b88c6b2e307ed1abfb6a15' HEAD)
+          $expected = @('.github/workflows/clip-inno-first-show-ab.yml','visual-tests/qa-inno-first-show-ab.ps1')
+          if ($LASTEXITCODE -or (Compare-Object $paths $expected)) { throw "Unexpected QA-driver paths: $paths" }
+          $driver = Join-Path $env:RUNNER_TEMP 'qa-inno-first-show-ab.ps1'
+          Copy-Item visual-tests/qa-inno-first-show-ab.ps1 $driver
+          git -c advice.detachedHead=false checkout --detach 'e26fcd6ce0c7fb6e75b88c6b2e307ed1abfb6a15'
+          if ($LASTEXITCODE -or (git rev-parse HEAD) -ne 'e26fcd6ce0c7fb6e75b88c6b2e307ed1abfb6a15') { throw 'Could not pin candidate' }
+          "CLIP_INNO_AB_DRIVER=$driver" >> $env:GITHUB_ENV
+      - uses: actions/download-artifact@v6
+        with:
+          name: clip-setup-windows-x64
+          path: replay-artifacts
+          run-id: 49820632798
+          github-token: ${{ github.token }}
+      - name: Repackage only Inno from the exact intact Rust payload
+        shell: pwsh
+        run: |
+          $baseSetup = (Resolve-Path replay-artifacts/Clip-Setup-0.9.6.exe).Path
+          $baseSha = (Get-FileHash $baseSetup -Algorithm SHA256).Hash
+          if ($baseSha -ne 'b4ceb15c4d1b6a27bdceb8e18d4ee1df4ac46fc734c1e6777040f38eb6353fa7') { throw 'Incorrect immutable control setup' }
+          $extract = Join-Path $env:RUNNER_TEMP 'clip-original-inno-payload'
+          if (Test-Path -LiteralPath $extract) { throw 'The extraction path already exists' }
+          function Run-Installer($Path,$Flags) {
+            $p=Start-Process -FilePath $Path -ArgumentList $Flags -PassThru
+            $null=$p.Handle
+            if (!$p.WaitForExit(90000) -or $p.ExitCode) { throw "Payload extraction step failed: $Path ($($p.ExitCode))" }
+          }
+          $silent=@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NORESTARTAPPLICATIONS')
+          Run-Installer $baseSetup ($silent + ('/DIR="' + $extract + '"'))
+          $target=New-Item -ItemType Directory -Force target/release
+          $payload=Join-Path $target.FullName 'rust-clipboard.exe'
+          Copy-Item (Join-Path $extract 'Buffer.exe') $payload
+          $version=(Get-Item $payload).VersionInfo
+          if ($version.FileVersion -ne '0.9.6' -or $version.ProductVersion -ne '0.9.6') { throw 'Incorrect PE payload version' }
+          $payloadSha=(Get-FileHash $payload -Algorithm SHA256).Hash
+          Run-Installer (Join-Path $extract 'unins000.exe') $silent
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $iscc)) { throw 'Inno Setup compiler missing' }
+          $compiler=(Get-Item $iscc).VersionInfo.ProductVersion
+          if ($compiler -notmatch '^6\.7\.1(?:\D|$)') { throw "Need original Inno compiler 6.7.1, found $compiler" }
+          & $iscc setup.iss
+          if ($LASTEXITCODE) { throw "Inno failed: $LASTEXITCODE" }
+          $newSetup=Get-Item dist/Clip-Setup-0.9.6.exe
+          $report=New-Item -ItemType Directory -Force package-evidence
+          @{revision=(git rev-parse HEAD); innoCompiler=$compiler; originalSetupSha256=$baseSha; identicalPayloadSha256=$payloadSha; patchedSetupSha256=(Get-FileHash $newSetup.FullName -Algorithm SHA256).Hash} |
+            ConvertTo-Json | Tee-Object "$report/inno-build.json"
+      - name: Exact Inno staged A/B, foreground monitor and preserved data
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File $env:CLIP_INNO_AB_DRIVER
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: clip-inno-first-show-ab-evidence
+          path: |
+            upgrade-evidence/*.json
+            package-evidence/*.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v5
+        if: always() && hashFiles('dist/Clip-Setup-0.9.6.exe') != ''
+        with:
+          name: clip-patched-inno-qa-only
+          path: dist/Clip-Setup-0.9.6.exe
+          if-no-files-found: error
+          retention-days: 7
