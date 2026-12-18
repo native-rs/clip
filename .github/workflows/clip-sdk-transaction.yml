@@ -1,0 +1,90 @@
+name: "Clip: SDK→SDK transactional update with exact existing Preview payload"
+on:
+  push:
+    branches: [qa/clip-sdk-transaction-62]
+permissions:
+  contents: read
+  actions: read
+env:
+  SDK: 0fbc210dae44325199e01b3c41b51b2000d870b7
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: bfa96534dc464330630d1a6717cbb4922bb3d1b8
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: approved-input
+          run-id: 49820632798
+          github-token: ${{ github.token }}
+      - name: Repack exact Preview payload using only the shared SDK change
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $input = (Resolve-Path approved-input/Clip-Preview-Setup-0.9.6-x64.exe).Path
+          if ((Get-FileHash $input).Hash -ne '9b50ab1d5a89c74799aa73471bcf407e367da91f6050f662b84a5b23e8592b9d') { throw 'Input package hash mismatch' }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\native\Clip Preview'
+          if (Test-Path $dir) { throw 'Not an empty runner profile' }
+          $p = Start-Process $input -ArgumentList '/silent' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Cannot obtain exact existing preview payload: $($p.ExitCode)" }
+          $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/preview-files"
+          Copy-Item "$dir/Buffer.exe" "$stage/Buffer.exe"
+          Copy-Item "$dir/gpui-apache.txt" "$stage/gpui-apache.txt"
+          # This Preview variation is built with its own feature flags; do not substitute the Inno binary.
+          if ((Get-FileHash "$stage/Buffer.exe").Hash -ne '5a360c51d65cdfbc1ed64824c25f121d008f3c29fbdd3a55e2bf42c25b777afa') { throw 'Changed Rust preview payload' }
+          if ((Get-FileHash "$stage/gpui-apache.txt").Hash -ne (Get-FileHash vendor/native-desktop/LICENSE).Hash) { throw 'License mismatch' }
+          $manifest = Get-Content setup.json -Raw | ConvertFrom-Json
+          $manifest.version = '0.9.6'
+          $file = "$env:RUNNER_TEMP/setup.json"
+          [IO.File]::WriteAllText($file, ($manifest | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+          cargo install --root "$env:RUNNER_TEMP/sdk-repack" --git https://github.com/native-rs/sdk --rev $env:SDK native-setup --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item dist/packages,checks -ItemType Directory -Force | Out-Null
+          $asset = "$pwd/dist/packages/Clip-Preview-Setup-0.9.6-x64.exe"
+          & "$env:RUNNER_TEMP/sdk-repack/bin/native-setup.exe" pack --manifest $file --payload $stage --out $asset
+          if ($LASTEXITCODE -or !(Get-Item $asset).Length) { throw 'Package failed' }
+          (Get-FileHash $asset).Hash | Tee-Object checks/preview.sha256
+      - uses: actions/upload-artifact@v5
+        with:
+          name: transaction-candidate
+          path: |
+            dist/packages/*.exe
+            checks/preview.sha256
+          retention-days: 7
+
+  replay:
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [normal, locked]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: transaction-candidate
+      - if: matrix.lane == 'normal'
+        env:
+          CLIP_REPLAY_LANE: native-preview
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/qa-sdk-transaction.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - if: matrix.lane == 'locked'
+        run: |
+          ./visual-tests/qa-locked-sdk.ps1 -NewSetup 'dist/packages/Clip-Preview-Setup-0.9.6-x64.exe' -ExpectedSha (Get-Content checks/preview.sha256 -Raw).Trim()
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: transaction-proof-${{ matrix.lane }}
+          path: |
+            upgrade-evidence/*.json
+            evidence/*.json
+          if-no-files-found: warn
