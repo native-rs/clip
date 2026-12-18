@@ -1,19 +1,19 @@
 name: Clip Inno first-show A/B (one packaging build)
 on:
   push:
-    branches: [qa/clip-inno-first-show-ab]
+    branches: [qa/clip-inno-isolated-ab-62]
 permissions:
   contents: read
   actions: read
 jobs:
-  inno-ab:
+  package:
     runs-on: windows-2025
     timeout-minutes: 14
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 5
+          fetch-depth: 12
       - name: Pin narrow setup-only patch and separate fixture
         shell: pwsh
         run: |
@@ -68,23 +68,40 @@ jobs:
           $report=New-Item -ItemType Directory -Force package-evidence
           @{revision=(git rev-parse HEAD); innoCompiler=$compiler; originalSetupSha256=$baseSha; identicalPayloadSha256=$payloadSha; patchedSetupSha256=(Get-FileHash $newSetup.FullName -Algorithm SHA256).Hash} |
             ConvertTo-Json | Tee-Object "$report/inno-build.json"
-      - name: Exact Inno staged A/B, foreground monitor and preserved data
-        shell: pwsh
+      - uses: actions/upload-artifact@v5
+        with:
+          name: isolated-inno-package
+          path: |
+            dist/Clip-Setup-0.9.6.exe
+            package-evidence/inno-build.json
+            replay-artifacts/Clip-Setup-0.9.6.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  replay:
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [control-sw-hide, candidate-sw-shownormal]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: isolated-inno-package
+      - name: Check a single installer in its own pristine profile
+        env:
+          CLIP_REPLAY_LANE: ${{ matrix.lane }}
         run: |
-          pwsh -NoLogo -NoProfile -STA -File $env:CLIP_INNO_AB_DRIVER
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/qa-inno-first-show-ab.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: clip-inno-first-show-ab-evidence
-          path: |
-            upgrade-evidence/*.json
-            package-evidence/*.json
+          name: clip-inno-proof-${{ matrix.lane }}
+          path: upgrade-evidence/*.json
           if-no-files-found: warn
-      - uses: actions/upload-artifact@v5
-        if: always() && hashFiles('dist/Clip-Setup-0.9.6.exe') != ''
-        with:
-          name: clip-patched-inno-qa-only
-          path: dist/Clip-Setup-0.9.6.exe
-          if-no-files-found: error
-          retention-days: 7

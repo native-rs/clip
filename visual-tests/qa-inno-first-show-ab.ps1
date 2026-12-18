@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([string]$OutputDirectory = 'upgrade-evidence')
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/qa/clip-inno-first-show-ab') {
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/qa/clip-inno-isolated-ab-62') {
     throw 'Uses disposable Windows desktop and synthetic clipboard and must run only on the exact GitHub-hosted QA branch'
 }
 if ($env:BUFFER_TEST_DIR) { throw 'Fixture must use the real installed app profile, not a test override' }
@@ -28,6 +28,8 @@ $specs = @(
     }
 )
 
+$specs = @($specs | Where-Object { $_.Id -ceq $env:CLIP_REPLAY_LANE })
+if ($specs.Count -ne 1) { throw 'Expected exactly one explicitly selected QA lane' }
 function Has-ClipStartup {
     $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
     if (!$run) { return $false }
