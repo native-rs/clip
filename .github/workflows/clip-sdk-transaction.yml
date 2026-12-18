@@ -45,7 +45,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item dist/packages,checks -ItemType Directory -Force | Out-Null
           $asset = "$pwd/dist/packages/Clip-Preview-Setup-0.9.6-x64.exe"
-          & "$env:RUNNER_TEMP/sdk-repack/bin/native-setup.exe" pack --manifest $file --payload $stage --out $asset
+          & "$env:RUNNER_TEMP/sdk-repack/bin/native-setup.exe" pack --manifest $file --payload $stage --out $asset | Out-Host
           if ($LASTEXITCODE -or !(Get-Item $asset).Length) { throw 'Package failed' }
           (Get-FileHash $asset).Hash | Tee-Object checks/preview.sha256
       - uses: actions/upload-artifact@v5
