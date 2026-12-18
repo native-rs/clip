@@ -1,0 +1,261 @@
+name: Clip 0.9.6 final aggregate - published to candidate
+on:
+  push:
+    branches: [qa/clip-final-096-upgrade-62]
+permissions:
+  contents: read
+env:
+  NATIVE_SETUP_REV: 2854a4a754d070db15866ab7317e60e39a7a9147
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: bfa96534dc464330630d1a6717cbb4922bb3d1b8
+      - name: Check native UI dependencies
+        run: |
+          $desktop = cargo tree --locked -e normal
+          if ($LASTEXITCODE -or !($desktop -match 'gpui v0\.3') -or ($desktop -match '(wry|webview2-com) v')) { throw 'Expected GPUI desktop dependencies' }
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Verify the embedded version matches Cargo
+        shell: pwsh
+        run: |
+          $cargo = (cargo metadata --offline --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'rust-clipboard'
+          if ($LASTEXITCODE -or !$cargo.version) { throw 'Could not read the Clip package version' }
+          $pe = (Get-Item target/release/rust-clipboard.exe).VersionInfo
+          if ($pe.FileVersion -ne $cargo.version -or $pe.ProductVersion -ne $cargo.version) {
+            throw "Wrong version resource: '$($pe.FileVersion)'/'$($pe.ProductVersion)', expected '$($cargo.version)'"
+          }
+      - name: Build and verify setup
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc setup.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = "$env:RUNNER_TEMP\Clip test"
+          $setup = (Get-ChildItem dist/*.exe)[0]
+          $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /NORESTART /DIR=`"$dir`"" -PassThru -Wait
+          if ($p.ExitCode -or !(Test-Path "$dir\Buffer.exe")) { throw 'installation failed' }
+          if ((Get-Content "$env:LOCALAPPDATA\native\components\native.clip.path" -Raw) -ne "$dir\Buffer.exe") {throw 'registration failed'}
+          Set-Content -Path "$dir\user.txt" -Value keep
+          $p = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -PassThru -Wait
+          if ($p.ExitCode -or (Test-Path "$dir\Buffer.exe") -or !(Test-Path "$dir\user.txt")) { throw 'uninstall failed' }
+          (Get-FileHash $setup.FullName).Hash | Set-Content dist/SHA256.txt
+      - uses: actions/upload-artifact@v5
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+      - name: Exercise GPUI preview with isolated sample data
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ClipWindow {
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+          }
+          '@
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\clip-preview-profile"
+          New-Item "$env:LOCALAPPDATA\native\core" -ItemType Directory -Force | Out-Null
+          '{"schema":1,"shared":{"theme":"dark","notifications":true},"shortcuts":{}}' | Set-Content "$env:LOCALAPPDATA\native\core\settings.v1.json" -Encoding utf8NoBOM
+          $app = Start-Process target/release/rust-clipboard.exe -ArgumentList '--preview' -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 200
+              $app.Refresh()
+              if ($app.HasExited) { throw "Clip exited before opening ($($app.ExitCode))" }
+              $panel = $app.MainWindowHandle
+            } until ([ClipWindow]::IsWindowVisible($panel) -or (Get-Date) -ge $deadline)
+            if (!$app.Responding -or ![ClipWindow]::IsWindowVisible($panel)) { throw 'GPUI panel is not visible' }
+            $shell = New-Object -ComObject WScript.Shell
+            if (![bool]$shell.AppActivate($app.Id)) { throw 'Could not focus sample panel' }
+            Start-Sleep -Milliseconds 700
+            if ([ClipWindow]::GetForegroundWindow() -ne $panel) { throw 'Clip lost focus before typing' }
+            Add-Type -AssemblyName System.Drawing
+            Add-Type -AssemblyName System.Windows.Forms
+            $rect = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $im = New-Object Drawing.Bitmap($rect.Width,$rect.Height)
+            $graphics = [Drawing.Graphics]::FromImage($im)
+            $graphics.CopyFromScreen(0,0,0,0,$rect.Size)
+            $im.Save("$pwd/desktop.png",[Drawing.Imaging.ImageFormat]::Png)
+            $graphics.Dispose()
+            $im.Dispose()
+            $shell.SendKeys('native')
+            Start-Sleep -Milliseconds 350
+            $shell.SendKeys('^a{BACKSPACE}{DOWN}{UP}')
+            Start-Sleep -Milliseconds 350
+            if ([ClipWindow]::GetForegroundWindow() -ne $panel) { throw 'Clip lost focus before Escape' }
+            $shell.SendKeys('{ESC}')
+            $deadline = (Get-Date).AddSeconds(8)
+            while ([ClipWindow]::IsWindowVisible($panel) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 100
+            }
+            if ($app.HasExited) { throw "Escape terminated Clip ($($app.ExitCode))" }
+            if ([ClipWindow]::IsWindowVisible($panel)) { throw 'Escape left the original Clip window visible' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: clip-window
+          path: desktop.png
+          if-no-files-found: error
+      - name: Test native caption drag and measure window edges
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        shell: pwsh
+        run: |
+          $failures = @()
+          foreach ($theme in 'light','dark') {
+            try { ./visual-tests/verify-window.ps1 -Theme $theme -RequireClientFit }
+            catch { $failures += "${theme}: $_" }
+          }
+          if ($failures.Count) { throw ($failures -join "`n") }
+      - uses: actions/upload-artifact@v5
+        if: always() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'))
+        with:
+          name: clip-window-chrome
+          path: |
+            target/clip-window-check/*.png
+            target/clip-window-check/*geometry.json
+      - name: Get the native. installer
+        id: setup-tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/native-setup.exe
+          key: native-setup-${{ env.NATIVE_SETUP_REV }}
+      - if: steps.setup-tool.outputs.cache-hit != 'true'
+        run: cargo install --git https://github.com/native-rs/sdk --rev $env:NATIVE_SETUP_REV native-setup --locked
+      - name: Package native. Preview
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          if (!$version) { throw 'No Cargo package version' }
+          cargo build --locked --release --features hub-preview
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/preview-files"
+          Copy-Item target/release/rust-clipboard.exe "$stage/Buffer.exe"
+          Copy-Item vendor/native-desktop/LICENSE "$stage/gpui-apache.txt"
+          $manifest = Get-Content setup.json -Raw | ConvertFrom-Json
+          $manifest.version = $version
+          $file = "$env:RUNNER_TEMP/setup.json"
+          [IO.File]::WriteAllText($file, ($manifest | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+          New-Item dist/packages -ItemType Directory -Force | Out-Null
+          $asset = "$pwd/dist/packages/Clip-Preview-Setup-$version-x64.exe"
+          native-setup pack --manifest $file --payload $stage --out $asset | Out-Host
+          if ($LASTEXITCODE -or !(Get-Item $asset).Length) { throw 'Empty installer' }
+      - name: Install, update and remove Clip Preview
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Wait([string]$File) {
+            $p = Start-Process $File -ArgumentList '/silent' -PassThru
+            $null = $p.Handle
+            if (!$p.WaitForExit(120000)) { $p.Kill(); throw "$File did not finish" }
+            if ($p.ExitCode) { throw "$File exited with $($p.ExitCode)" }
+          }
+          $setup = (Get-Item dist/packages/Clip-Preview-Setup-*-x64.exe).FullName
+          $dir = "$env:LOCALAPPDATA\Programs\native\Clip Preview"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Clip.Preview_is1'
+          Invoke-Wait $setup
+          if (!(Test-Path "$dir\Buffer.exe") -or !(Get-ItemProperty $key).DisplayVersion) { throw 'installation failed' }
+          if ((Get-Content "$env:LOCALAPPDATA\native\components\native.clip.path" -Raw) -ne "$dir\Buffer.exe") { throw 'registration failed' }
+          Set-Content "$dir\user.txt" keep
+          # A second run is an update over a running application: it is closed and started again.
+          $app = Start-Process "$dir\Buffer.exe" -ArgumentList '--background' -PassThru
+          Start-Sleep -Seconds 3
+          Invoke-Wait $setup
+          if (!$app.HasExited) { throw 'the running Clip was not closed' }
+          Start-Sleep -Seconds 3
+          if (!(Get-Process Buffer -ErrorAction SilentlyContinue)) { throw 'Clip was not started again' }
+          Invoke-Wait "$dir\Uninstall.exe"
+          if ((Test-Path "$dir\Buffer.exe") -or (Test-Path $key) -or !(Test-Path "$dir\user.txt")) { throw 'uninstall failed' }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: preview-setup
+          path: dist/packages/Clip-Preview-Setup-*-x64.exe
+          if-no-files-found: error
+
+      - name: Record both package digests from this build
+        run: |
+          New-Item checks -Type Directory -Force | Out-Null
+          (Get-FileHash dist/Clip-Setup-0.9.6.exe).Hash | Set-Content checks/inno.sha256
+          (Get-FileHash dist/packages/Clip-Preview-Setup-0.9.6-x64.exe).Hash | Set-Content checks/preview.sha256
+      - uses: actions/upload-artifact@v5
+        with:
+          name: package-digests
+          path: checks/
+          if-no-files-found: error
+
+  gate:
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [inno, native-preview, locked-uninstaller]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: dist/packages/
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks/
+      - if: matrix.lane != 'locked-uninstaller'
+        env:
+          CLIP_REPLAY_LANE: ${{ matrix.lane }}
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/qa-final-aggregate.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - if: matrix.lane == 'locked-uninstaller'
+        run: |
+          ./visual-tests/qa-locked-uninstaller.ps1 -NewSetup 'dist/packages/Clip-Preview-Setup-0.9.6-x64.exe' -ExpectedSha (Get-Content checks/preview.sha256 -Raw).Trim()
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: aggregate-proof-${{ matrix.lane }}
+          path: |
+            upgrade-evidence/*.json
+            evidence/*.json
+          if-no-files-found: warn
+
+  known-package-lock:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: candidate/
+          run-id: 49820632798
+          github-token: ${{ github.token }}
+      - run: |
+          ./visual-tests/qa-locked-uninstaller.ps1 -NewSetup 'candidate/Clip-Preview-Setup-0.9.6-x64.exe' -ExpectedSha '9b50ab1d5a89c74799aa73471bcf407e367da91f6050f662b84a5b23e8592b9d'
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: isolated-existing-preview-lock-proof
+          path: evidence/*.json
+          if-no-files-found: warn
