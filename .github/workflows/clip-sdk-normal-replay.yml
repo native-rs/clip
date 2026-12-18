@@ -1,0 +1,33 @@
+name: "Clip: ordinary upgrade and first hotkey on the exact transactional artifact"
+on:
+  push:
+    branches: [qa/clip-sdk-normal-replay-62]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: transaction-candidate
+          run-id: 50285698335
+          github-token: ${{ github.token }}
+      - env:
+          CLIP_REPLAY_LANE: native-preview
+        run: |
+          $sha='1B7AC280A4B1B78DD0EECD0CD9EB9B434B8FB91F2C9ADA99B7F7BB4B4E635DBF'
+          if ((Get-FileHash dist/packages/Clip-Preview-Setup-0.9.6-x64.exe).Hash -ne $sha) { throw 'Incorrect SDK artifact' }
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/qa-sdk-normal-replay.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: transactional-clip-normal
+          path: upgrade-evidence/*.json
+          if-no-files-found: warn
