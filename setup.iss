@@ -91,7 +91,9 @@ begin
   if not RestartAfterUpdate then Exit;
   AppFile := AddBackslash(ExpandConstant('{param:DIR|}')) + 'Buffer.exe';
   if FileExists(AppFile) then
-    Exec(AppFile, '--background', ExtractFileDir(AppFile), SW_HIDE, ewNoWait, ResultCode);
+    { --background keeps Clip hidden at startup. SW_HIDE would override its first
+      explicit ShowWindow, so the first hotkey after an update would not show the panel. }
+    Exec(AppFile, '--background', ExtractFileDir(AppFile), SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
 function FlagPath(): String;
