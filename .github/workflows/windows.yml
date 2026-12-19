@@ -318,6 +318,11 @@ jobs:
         with:
           name: windows-binding-probe
           path: verify/
+      - name: Parse the actual Windows fixture
+        run: |
+          $tokens=$null; $errors=$null
+          $null=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path visual-tests/verify-live-windows-binding.ps1).Path,[ref]$tokens,[ref]$errors)
+          if ($errors) {throw ($errors | Out-String)}
       - name: Verify live and cold Win+V ownership using the actual installed app
         env:
           FAMILY: ${{ matrix.lane }}

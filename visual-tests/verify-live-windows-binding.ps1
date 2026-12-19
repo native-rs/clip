@@ -219,6 +219,8 @@ try {
         Exit-Clip
     }
     Run-Setup $setup $setupArgs
+    $engine=Get-Item -LiteralPath $exe
+    $package=Get-Item -LiteralPath $setup
     $knownHash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
     $newArp=Get-ItemProperty $arpPath
     if ($knownHash -cne $binding.exe_sha256 -or $newArp.DisplayVersion -ne $version -or
@@ -269,7 +271,16 @@ try {
     Await { !(Test-Path (Join-Path $dir $remove)) } 'Owned uninstaller did not clean up'
     if((Test-Path $exe) -or (Test-Path $arpPath)){throw 'Uninstall left the installed program behind'}
     $proof=(New-Item -ItemType Directory -Force binding-evidence).FullName
-    [ordered]@{ schema='native.binding.qa.v1'; source=$provenance.source; app_id=$provenance.app_id; version=$version; platform='windows-x64'; family=$Family; scenario=$Scenario; setup_sha256=$binding.setup_sha256; exe_sha256=$knownHash; sdk=$provenance.sdk; bridge=$provenance.bridge; complete=$true } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $proof "$Family-$Scenario.json") -Encoding utf8NoBOM
+    $kind=if ($Family -eq 'inno') {'inno'} else {'native-setup'}
+    [ordered]@{
+        schema='native.binding-evidence.v1'; repository_id=[long]$env:GITHUB_REPOSITORY_ID; component='native.clip';
+        tag="v$version"; source_commit=$provenance.source; sdk_rev=$provenance.sdk; bridge_rev=$provenance.bridge;
+        scenario=$Scenario; platform='windows-x64'; packages=@(
+            [ordered]@{family=$kind; asset_name=$package.Name; asset_bytes=$package.Length; asset_sha256=$binding.setup_sha256;
+                installed_exe=$engine.Name; installed_exe_bytes=$engine.Length; installed_exe_sha256=$knownHash;
+                arp_identity=$arp; windows_run_id=[long]$env:GITHUB_RUN_ID}
+        )
+    } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $proof "$Family-$Scenario.json") -Encoding utf8NoBOM
 } finally {
     if($App -and !$App.HasExited){$App.Kill();$App.WaitForExit()}
     [ClipConsentQa]::End()
