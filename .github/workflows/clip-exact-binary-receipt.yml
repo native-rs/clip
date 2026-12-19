@@ -1,0 +1,96 @@
+name: Clip exact installed binary receipt
+on:
+  push:
+    branches: [qa/clip-live-exact-binary-receipt]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  receipt:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - family: inno
+            artifact: clip-setup-windows-x64
+            id: '17302649082'
+            archive: 'sha256:8c818d75339426473a0aca05485ab3b8083c27d089d3ae5a9b54f35755c105ab'
+          - family: native-preview
+            artifact: preview-setup
+            id: '17303450289'
+            archive: 'sha256:139c571ba6be4d50a1a3defc328fa2934186a6bcd4011523ab68798c62eb0c7d'
+    steps:
+      - name: Verify the exact existing artifact identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ matrix.id }}
+          ARCHIVE_HASH: ${{ matrix.archive }}
+        run: |
+          $run=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50470191596" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_sha -ne '5ce6b90fb7aea97bcddb8e984cbffd55d0569a66') { throw 'Unexpected provider workflow head' }
+          $art=gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $art.workflow_run.id -ne $run.id -or $art.digest -ne $env:ARCHIVE_HASH) { throw 'Unexpected installer artifact' }
+          $sums=gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/17303365834" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $sums.workflow_run.id -ne $run.id -or $sums.digest -ne 'sha256:6733fb2210d2626ba417165696cb499ace277a251d9901de9fd317c75dbe3bf3') { throw 'Unexpected checks artifact' }
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50470191596
+          name: ${{ matrix.artifact }}
+          path: exact-setup
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50470191596
+          name: package-digests
+          path: checks
+      - name: Hash Buffer.exe after ordinary setup; verify owned uninstall
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows fixture required' }
+          $version=(Get-Content checks/version.txt -Raw).Trim()
+          if ($version -ne '0.9.7') { throw 'Unexpected fixture version' }
+          if ($env:FAMILY -eq 'inno') {
+            $setup="Clip-Setup-$version.exe"
+            $sum='inno'
+            $dir=Join-Path $env:LOCALAPPDATA 'Programs/Buffer'
+            $uninstall='unins000.exe'
+            $installArgs=@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/MERGETASKS="!startup,!desktopicon"')
+            $removeArgs=@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
+            $arp='Buffer.Clipboard_is1'
+          } else {
+            $setup="Clip-Preview-Setup-$version-x64.exe"
+            $sum='preview'
+            $dir=Join-Path $env:LOCALAPPDATA 'Programs/native/Clip Preview'
+            $uninstall='Uninstall.exe'
+            $installArgs=@('/silent')
+            $removeArgs=@('/silent')
+            $arp='native.Clip.Preview_is1'
+          }
+          $setup=(Resolve-Path "exact-setup/$setup").Path
+          $exe=Join-Path $dir 'Buffer.exe'
+          $un=Join-Path $dir $uninstall
+          $arpPath=Join-Path 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall' $arp
+          if ((Test-Path $dir) -or (Test-Path $arpPath)) {throw 'Expected isolated clean runner'}
+          $setupSha=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($setupSha -ine (Get-Content "checks/$sum.sha256" -Raw).Trim()) {throw 'Wrong setup bytes'}
+          function Invoke-Setup($program,$argv) {
+            $p=Start-Process $program -ArgumentList $argv -PassThru
+            try {
+              if (!$p.WaitForExit(90000) -or $p.ExitCode) { throw "Setup failed: $program" }
+            } finally { $p.Dispose() }
+          }
+          Invoke-Setup $setup $installArgs
+          if (!(Test-Path $arpPath) -or !(Test-Path $un) -or !(Test-Path $exe)) {throw 'Missing installed files and receipt'}
+          $hash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeVersion=(Get-Item $exe).VersionInfo.ProductVersion
+          if ($exeVersion -notlike "$version*") { throw "Unexpected installed version: $exeVersion" }
+          Write-Host "PROVIDER_PAYLOAD family=$env:FAMILY inner=$hash setup=$setupSha version=$exeVersion"
+          Invoke-Setup $un $removeArgs
+          $deadline=(Get-Date).AddSeconds(8)
+          while ((Test-Path $un) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+          if ((Test-Path $exe) -or (Test-Path $un) -or (Test-Path $arpPath)) { throw 'Owned unpacked fixture did not clean up' }
