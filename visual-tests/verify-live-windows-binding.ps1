@@ -220,6 +220,7 @@ try {
     }
     Run-Setup $setup $setupArgs
     $engine=Get-Item -LiteralPath $exe
+    $engineBytes=$engine.Length
     $package=Get-Item -LiteralPath $setup
     $knownHash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
     $newArp=Get-ItemProperty $arpPath
@@ -277,7 +278,7 @@ try {
         tag="v$version"; source_commit=$provenance.source; sdk_rev=$provenance.sdk; bridge_rev=$provenance.bridge;
         scenario=$Scenario; platform='windows-x64'; packages=@(
             [ordered]@{family=$kind; asset_name=$package.Name; asset_bytes=$package.Length; asset_sha256=$binding.setup_sha256;
-                installed_exe=$engine.Name; installed_exe_bytes=$engine.Length; installed_exe_sha256=$knownHash;
+                installed_exe=$engine.Name; installed_exe_bytes=$engineBytes; installed_exe_sha256=$knownHash;
                 arp_identity=$arp; windows_run_id=[long]$env:GITHUB_RUN_ID}
         )
     } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $proof "$Family-$Scenario.json") -Encoding utf8NoBOM
