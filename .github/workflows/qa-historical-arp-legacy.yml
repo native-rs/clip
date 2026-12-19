@@ -1,0 +1,53 @@
+name: Historical public Clip and Srez preview uninstaller receipts
+on:
+  push:
+    branches: [qa/historical-clip-srez-arp-fixtures]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Observe and verify exact old NSIS receipts and real silent uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable Windows profile only'}
+          $fixtures=@(
+            @{project='clip';name='Clip';app='Buffer.exe';version='0.9.0';sha='0e17b4e4f32586889966184384ec19163ca3b64cee514cab87f7520c60605379'},
+            @{project='srez';name='Srez';app='Srez.exe';version='0.1.16';sha='0a843ed17d41797c6177e449371ba99a460e560ce60e55f8698ee74b651ede9e'}
+          )
+          function Run($path,$arg) {
+              $proc=Start-Process $path -ArgumentList $arg -PassThru
+              $null=$proc.Handle
+              if (!$proc.WaitForExit(60000)){$proc.Kill();throw 'Expected silent installer/uninstaller'}
+              if ($proc.ExitCode -ne 0){throw "$path returned $($proc.ExitCode)"}
+              $proc.Dispose()
+          }
+          foreach($f in $fixtures){
+              $asset="$($f.name)-Preview-Setup-$($f.version)-x64.exe"
+              $exe=Join-Path $env:RUNNER_TEMP $asset
+              Invoke-WebRequest "https://github.com/native-rs/$($f.project)/releases/download/v$($f.version)/$asset" -OutFile $exe
+              if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $f.sha){throw 'Wrong immutable installer'}
+              $dir=Join-Path $env:LOCALAPPDATA "Programs/native/$($f.name) Preview"
+              $victim=Join-Path $dir $f.app
+              $unsetup=Join-Path $dir 'Uninstall.exe'
+              $expected="native.$($f.name).Preview_is1"
+              $arp=Join-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' $expected
+              if((Test-Path $dir) -or (Test-Path $arp)){throw 'Expected clean hosted Windows fixture'}
+              Run $exe '/S'
+              $r=Get-ItemProperty $arp
+              if($r.DisplayVersion -ne $f.version -or $r.DisplayName -ne "$($f.name) Preview" -or
+                 [IO.Path]::GetFullPath($r.InstallLocation) -ine [IO.Path]::GetFullPath($dir) -or
+                 $r.UninstallString -ine ([char]34+$unsetup+[char]34) -or
+                 !(Test-Path $victim -PathType Leaf) -or !(Test-Path $unsetup -PathType Leaf)){
+                 throw 'Real registry/installation do not match exact historical family'
+              }
+              $evidence=[ordered]@{tag=$f.version;installer_sha256=$f.sha;receipt=$expected;display=$r.DisplayName;location=$r.InstallLocation;uninstall=$r.UninstallString;uninstaller_sha256=(Get-FileHash $unsetup).Hash}
+              Run $unsetup '/S'
+              for($i=0;$i -lt 100 -and ((Test-Path $arp) -or (Test-Path $victim) -or (Test-Path $unsetup));$i++){Start-Sleep -Milliseconds 100}
+              if((Test-Path $arp) -or (Test-Path $victim) -or (Test-Path $unsetup)){throw 'Real old uninstaller did not remove owned program and registry entry'}
+              $evidence.removed=$true
+              Write-Host ('PASS ' + ($evidence | ConvertTo-Json -Compress))
+          }
