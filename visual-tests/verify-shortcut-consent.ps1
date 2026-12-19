@@ -15,6 +15,13 @@ public static class ClipConsentQa {
     [StructLayout(LayoutKind.Explicit)] struct Device {[FieldOffset(0)]public Key key;[FieldOffset(0)]public Mouse mouse;}
     [StructLayout(LayoutKind.Sequential)] struct Input {public uint kind; public Device device;}
     delegate IntPtr Proc(int code,IntPtr wp,IntPtr lp);
+    delegate bool EnumProc(IntPtr hwnd,IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc fn,IntPtr param);
+    public static int WindowCount(uint pid) {
+        int count=0;
+        EnumWindows((hw,_)=>{if(Owner(hw)==pid) ++count;return true;},IntPtr.Zero);
+        return count;
+    }
     static readonly Proc CountTestV=Count;
     static IntPtr hook;
     const uint Tag=0x6E617469;
@@ -32,6 +39,7 @@ public static class ClipConsentQa {
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+    public static IntPtr Controller() { return FindWindow("Buffer.Clipboard.Panel",null); }
     public static uint Owner(IntPtr hwnd) {uint pid; GetWindowThreadProcessId(hwnd,out pid); return pid;}
     public static void Begin() {
         hook=SetWindowsHookEx(13,CountTestV,GetModuleHandle(null),0);
@@ -118,7 +126,8 @@ function Focus-Fixture {
 }
 function Open-Standalone {
     $script:App=Start-Process $exe -ArgumentList '--background' -PassThru
-    Await { [ClipConsentQa]::Owner([ClipConsentQa]::FindWindow('Buffer.Clipboard.Panel',$null)) -eq $App.Id } 'Installed Clip did not open hidden controller'
+    Await { [ClipConsentQa]::Owner([ClipConsentQa]::Controller()) -eq $App.Id -and [ClipConsentQa]::WindowCount($App.Id) -ge 2 } "Installed Clip did not open hidden controller (PID=$($App.Id), exited=$($App.HasExited))"
+    Start-Sleep -Milliseconds 650  # GPUI registers keys after creating the hidden controller
 }
 function Exit-Clip {
     Run-Setup $exe @('--exit')
@@ -129,7 +138,7 @@ function Probe-Key([int[]]$Mods,[bool]$ExpectClip,[bool]$ExpectPassed,[string]$P
     Focus-Fixture
     [ClipConsentQa]::VDown=0; [ClipConsentQa]::VUp=0
     [ClipConsentQa]::Chord(0x56,$Mods)
-    if($ExpectClip){Await { Is-ClipForeground } "$Phase did not open the installed Clip"}
+    if($ExpectClip){Await { Is-ClipForeground } "$Phase did not open the installed Clip (tagged V $([ClipConsentQa]::VDown)/$([ClipConsentQa]::VUp))"}
     if($ExpectPassed){Await { [ClipConsentQa]::VDown -eq 1 -and [ClipConsentQa]::VUp -eq 1 } "$Phase did not pass the chord to Windows hook chain"}
     Start-Sleep -Milliseconds 400
     [Windows.Forms.Application]::DoEvents()
