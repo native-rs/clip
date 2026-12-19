@@ -266,8 +266,10 @@ jobs:
         env:
           FAMILY: ${{ matrix.lane }}
         run: |
-          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-shortcut-consent.ps1 -Family $env:FAMILY
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach($scenario in 'clean','upgrade-legacy-off','upgrade-legacy-on') {
+            pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-shortcut-consent.ps1 -Family $env:FAMILY -Scenario $scenario
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
 
   preview:
     needs: [test, gate, shortcut-consent]

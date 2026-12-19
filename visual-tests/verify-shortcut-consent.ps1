@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)][ValidateSet('inno','native-preview')][string]$Family)
+param([Parameter(Mandatory)][ValidateSet('inno','native-preview')][string]$Family,
+      [ValidateSet('clean','upgrade-legacy-off','upgrade-legacy-on')][string]$Scenario='clean')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
@@ -93,7 +94,8 @@ function Run-Setup([string]$Exe,[string[]]$CommandArgs) {
         if (!$p.WaitForExit(90000) -or $p.ExitCode) {throw "$Exe did not succeed: $($p.ExitCode)"}
     } finally { $p.Dispose() }
 }
-$profile=Join-Path $env:LOCALAPPDATA 'Buffer'
+$profile=Join-Path $env:RUNNER_TEMP "Clip-consent-$Family-$Scenario"
+$env:BUFFER_TEST_DIR=$profile
 $choice=Join-Path $profile 'use-clip-win-v-v1'
 $legacy=Join-Path $profile 'keep-system-win-v'
 $probe=Join-Path $env:LOCALAPPDATA 'native/components'
@@ -104,12 +106,18 @@ if ($Family -eq 'inno') {
     $dir=Join-Path $env:LOCALAPPDATA 'Programs/Buffer'
     $setupArgs=@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/MERGETASKS="!startup,!desktopicon"')
     $remove='unins000.exe'
+    $oldAsset='Clip-Setup-0.9.6.exe'
+    $oldHash='b149b398846db45548c35bad6ebc50449b1885074c9fb9355c56be52f446c913'
+    $arp='Buffer.Clipboard_is1'
 } else {
     $setup=(Resolve-Path "dist/packages/Clip-Preview-Setup-$version-x64.exe").Path
     $sum=(Get-Content 'checks/preview.sha256' -Raw).Trim()
     $dir=Join-Path $env:LOCALAPPDATA 'Programs/native/Clip Preview'
     $setupArgs=@('/silent')
     $remove='Uninstall.exe'
+    $oldAsset='Clip-Preview-Setup-0.9.6-x64.exe'
+    $oldHash='eac417a787880c97787fdded926568e066dec445ae34b78d0eb82d7e3b1827e2'
+    $arp='native.Clip.Preview_is1'
 }
 $exe=Join-Path $dir 'Buffer.exe'
 if((Get-FileHash $setup -Algorithm SHA256).Hash -ine $sum){ throw 'Unexpected installer bytes' }
@@ -152,23 +160,77 @@ function Close-Panel {
     if(Is-ClipForeground){[ClipConsentQa]::Chord(0x1B,@())}
     Await { !(Is-ClipForeground) } 'Escape did not close the panel'
 }
-function Toggle-Setting($Enabled) {
+function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInSettings) {
     # These use the actual More menu, Preferences, and GPUI toggle switch at current DPI.
     $hwnd=[ClipConsentQa]::GetForegroundWindow()
     if(!(Is-ClipForeground)){throw 'Expected actual panel focused before settings'}
-    [ClipConsentQa]::Click($hwnd,62,22)
-    Start-Sleep -Milliseconds 250
-    [ClipConsentQa]::Chord(0x23,@()) # End selects Preferences in the actual menu
-    [ClipConsentQa]::Chord(0x0D,@())
-    Start-Sleep -Milliseconds 250
+    if(!$AlreadyInSettings){
+        [ClipConsentQa]::Click($hwnd,62,22)
+        Start-Sleep -Milliseconds 250
+        [ClipConsentQa]::Chord(0x23,@()) # End selects Preferences in the actual menu
+        [ClipConsentQa]::Chord(0x0D,@())
+        Start-Sleep -Milliseconds 250
+    }
     [ClipConsentQa]::Click($hwnd,35,69)
-    Await { (Test-Path -LiteralPath $choice -PathType Container) -eq $Enabled } "Settings control did not persist opt-in=$Enabled"
+    if($LegacyFormat){
+        Await { (Test-Path -LiteralPath $legacy -PathType Leaf) -eq (!$Enabled) } "Legacy Settings did not save off=$(!$Enabled)"
+    }else{
+        Await { (Test-Path -LiteralPath $choice -PathType Container) -eq $Enabled } "Settings did not persist opt-in=$Enabled"
+    }
 }
 try {
     [ClipConsentQa]::Begin()
     Focus-Fixture
     [ClipConsentQa]::Chord(0x56,@(0x5B))
     Await { [ClipConsentQa]::VDown -eq 1 -and [ClipConsentQa]::VUp -eq 1 } 'Runner cannot observe the synthetic Windows chord'
+    if($Scenario -ne 'clean'){
+        # Install the exact public immediate predecessor; never synthesize its preference.
+        $old=Join-Path $env:RUNNER_TEMP $oldAsset
+        Invoke-WebRequest "https://github.com/native-rs/clip/releases/download/v0.9.6/$oldAsset" -OutFile $old
+        if((Get-FileHash $old -Algorithm SHA256).Hash -ine $oldHash){throw 'Wrong public predecessor bytes'}
+        $arpPath=Join-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' $arp
+        Run-Setup $old $setupArgs
+        if((Get-Item $exe).VersionInfo.ProductVersion -ne '0.9.6' -or
+           (Get-ItemPropertyValue $arpPath 'DisplayVersion') -ne '0.9.6'){throw 'Could not stage exact public 0.9.6'}
+        if(Test-Path $choice){throw 'Unexpected positive preference in 0.9.6'}
+        Open-Standalone
+        Probe-Key @(0x5B) $true $false 'public 0.9.6 uses default Win+V with no consent record'
+        Toggle-Setting $false -LegacyFormat
+        if($Scenario -eq 'upgrade-legacy-on'){
+            Toggle-Setting $true -LegacyFormat -AlreadyInSettings
+            Close-Panel
+            Probe-Key @(0x5B) $true $false 'public 0.9.6 explicit ON uses Win+V but persists no affirmative record'
+        }
+        Close-Panel
+        Exit-Clip
+        $hadLegacyOff=Test-Path $legacy -PathType Leaf
+        $legacyDigest=if($hadLegacyOff){(Get-FileHash $legacy -Algorithm SHA256).Hash}else{''}
+        if($hadLegacyOff -ne ($Scenario -eq 'upgrade-legacy-off')){throw 'Wrong predecessor preference'}
+        Run-Setup $setup $setupArgs
+        if((Get-Item $exe).VersionInfo.ProductVersion -ne $version -or
+           (Get-ItemPropertyValue $arpPath 'DisplayVersion') -ne $version -or
+           ([IO.File]::ReadAllText((Join-Path $probe 'native.clip.path')) -ine $exe)){throw 'Installer did not update existing owned path and receipt'}
+        if(Test-Path $choice){throw 'Upgrade manufactured consent on behalf of the user'}
+        if($hadLegacyOff -ne (Test-Path $legacy -PathType Leaf) -or
+           ($hadLegacyOff -and (Get-FileHash $legacy -Algorithm SHA256).Hash -ne $legacyDigest)){
+           throw 'Upgrade changed the old OFF preference'
+        }
+        Open-Standalone
+        Probe-Key @(0x5B) $false $true "$Scenario upgraded Win+V stays with Windows"
+        Probe-Key @(0x11,0x12) $true $true "$Scenario upgraded fallback works"
+        Toggle-Setting $true
+        Close-Panel
+        Probe-Key @(0x5B) $true $false "$Scenario new affirmative choice uses Win+V"
+        Close-Panel
+        Exit-Clip
+        Run-Setup (Join-Path $dir $remove) $setupArgs
+        Await { !(Test-Path (Join-Path $dir $remove)) } 'Owned uninstaller did not clean up'
+        if((Test-Path $exe) -or (Test-Path $arpPath) -or !(Test-Path $choice -PathType Container)){
+            throw 'Uninstall left the installed program behind or erased explicit user preference'
+        }
+        Write-Host "PASS $Family $Scenario public 0.9.6 -> candidate $version"
+        return
+    }
     Run-Setup $setup $setupArgs
     if((Test-Path $choice) -or (Test-Path $legacy)){throw 'Clean installer changed a shortcut preference'}
     Open-Standalone
