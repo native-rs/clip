@@ -30,6 +30,8 @@ jobs:
           if ($pe.FileVersion -ne $cargo.version -or $pe.ProductVersion -ne $cargo.version) {
             throw "Wrong version resource: '$($pe.FileVersion)'/'$($pe.ProductVersion)', expected '$($cargo.version)'"
           }
+      - name: Record exact ordinary application payload before packaging
+        run: (Get-FileHash target/release/rust-clipboard.exe -Algorithm SHA256).Hash | Set-Content "$env:RUNNER_TEMP/clip-inno-engine.sha256"
       - name: Build and verify setup
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -140,6 +142,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/preview-files"
           Copy-Item target/release/rust-clipboard.exe "$stage/Buffer.exe"
+          (Get-FileHash "$stage/Buffer.exe" -Algorithm SHA256).Hash | Set-Content "$env:RUNNER_TEMP/clip-preview-engine.sha256"
           Copy-Item vendor/native-desktop/LICENSE "$stage/gpui-apache.txt"
           $manifest = Get-Content setup.json -Raw | ConvertFrom-Json
           $manifest.version = $version
@@ -181,6 +184,13 @@ jobs:
           path: dist/packages/Clip-Preview-Setup-*-x64.exe
           if-no-files-found: error
 
+      - name: Build exact Bridge sender for installer QA only
+        run: cargo build --locked --release --example verify_windows_binding
+      - uses: actions/upload-artifact@v5
+        with:
+          name: windows-binding-probe
+          path: target/release/examples/verify_windows_binding.exe
+          if-no-files-found: error
       - name: Record both package digests from this build
         run: |
           New-Item checks -Type Directory -Force | Out-Null
@@ -189,6 +199,14 @@ jobs:
           $version | Set-Content checks/version.txt
           (Get-FileHash "dist/Clip-Setup-$version.exe").Hash | Set-Content checks/inno.sha256
           (Get-FileHash "dist/packages/Clip-Preview-Setup-$version-x64.exe").Hash | Set-Content checks/preview.sha256
+          [ordered]@{
+            schema='native.binding.qa.v1'; source=$env:GITHUB_SHA; app_id='native.clip'; version=$version;
+            bridge='9e259f8dda250699f5ff937f9549b802e9d83e2e'; sdk='20a032efec294e3efb025d9d46b6d5470c52b8b6';
+            payloads=[ordered]@{
+              inno=[ordered]@{exe='Buffer.exe'; exe_sha256=(Get-Content "$env:RUNNER_TEMP/clip-inno-engine.sha256" -Raw).Trim().ToLowerInvariant(); setup_sha256=(Get-Content checks/inno.sha256 -Raw).Trim().ToLowerInvariant()};
+              'native-preview'=[ordered]@{exe='Buffer.exe'; exe_sha256=(Get-Content "$env:RUNNER_TEMP/clip-preview-engine.sha256" -Raw).Trim().ToLowerInvariant(); setup_sha256=(Get-Content checks/preview.sha256 -Raw).Trim().ToLowerInvariant()}
+            }
+          } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath checks/binding-build.json -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v5
         with:
           name: package-digests
@@ -271,8 +289,50 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
+  installed-binding:
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [inno, native-preview]
+        scenario: [clean, upgrade-current]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: dist/packages/
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks/
+      - uses: actions/download-artifact@v6
+        with:
+          name: windows-binding-probe
+          path: verify/
+      - name: Verify live and cold Win+V ownership using the actual installed app
+        env:
+          FAMILY: ${{ matrix.lane }}
+          CASE: ${{ matrix.scenario }}
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-live-windows-binding.ps1 -Family $env:FAMILY -Probe verify/verify_windows_binding.exe -Scenario $env:CASE
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: binding-evidence-${{ matrix.lane }}-${{ matrix.scenario }}
+          path: binding-evidence/
+          if-no-files-found: error
+
   preview:
-    needs: [test, gate, shortcut-consent]
+    needs: [test, gate, shortcut-consent, installed-binding]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

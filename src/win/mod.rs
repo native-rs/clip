@@ -1,5 +1,6 @@
 mod clip;
 mod consent;
+mod integration;
 mod panel;
 mod paste;
 mod store;
@@ -36,6 +37,7 @@ const CLASS: *const u16 = w!("Buffer.Clipboard.Panel");
 const DEMO: *const u16 = w!("Buffer.Clipboard.Preview");
 const SREZ_REVISION: u32 = WM_APP + 51;
 const SET_PAUSE: u32 = WM_APP + 52;
+const WINDOWS_BINDING_UI: u32 = WM_APP + 53;
 const OPEN: u32 = WM_APP + 1;
 const SAVED: u32 = WM_APP + 3;
 const EXIT: u32 = WM_APP + 4;
@@ -62,6 +64,7 @@ thread_local! {
     // Cache the actual window geometry: SetWindowRgn can dispatch window messages.
     static SHAPED: Cell<Option<(HWND, [i32; 5])>> = const { Cell::new(None) };
     static SWALLOW_V:Cell<bool>=const{Cell::new(false)};
+    static WIN_V_EPOCH:Cell<isize>=const{Cell::new(0)};
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -175,6 +178,7 @@ pub fn run() {
                 );
                 let mut app = App::new(hwnd, demo, panel);
                 if !demo {
+                    integration::register();
                     app.paused = pause.unwrap_or(false);
                     app.listen = AddClipboardFormatListener(hwnd) != 0;
                     app.fallback = RegisterHotKey(
@@ -189,13 +193,7 @@ pub fn run() {
                         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                         b'B' as u32,
                     ) != 0;
-                    if consent::allows_win_v(&store::directory()) {
-                        app.hook = enable_hook(hwnd);
-                        app.win_v = !app.hook.is_null();
-                        if !app.win_v {
-                            app.status = "Win + V недоступно. Открой Clip через Ctrl + Alt + V.";
-                        }
-                    }
+                    let _ = app.reconcile_windows_binding(integration::requested().unwrap_or(false));
                 }
                 APP.with(|state| *state.borrow_mut() = Some(app));
                 if !demo {
@@ -223,6 +221,13 @@ pub fn run() {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // The proxy and App share the GUI thread. Reconcile here and return the actual
+    // result; merely posting a command to the GPUI window is not an acknowledgement.
+    if let Some(result) = integration::handle(msg, wp, lp, |enabled| {
+        with_app(|app| app.reconcile_windows_binding(enabled)).flatten()
+    }) {
+        return result;
+    }
     if matches!(msg, OPEN | EXIT | SET_PAUSE | SREZ_REVISION) {
         if let Some(target) = with_app(|app| app.hwnd) {
             unsafe {
@@ -464,6 +469,7 @@ impl App {
     fn message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         unsafe {
             match msg {
+                OPEN if wp != 0 && (self.hook.is_null() || lparam_expired(lp)) => (),
                 OPEN if wp != 0 && IsWindowVisible(self.hwnd) != 0 => self.hide(true),
                 OPEN => self.show(),
                 DISMISS
@@ -476,6 +482,10 @@ impl App {
                         && IsChild(self.hwnd, GetForegroundWindow()) == 0 =>
                 {
                     self.hide(false)
+                }
+                WINDOWS_BINDING_UI => {
+                    self.redraw();
+                    self.send_settings();
                 }
                 UI_COMMAND => {
                     while let Some(cmd) = self.ui.as_ref().and_then(|ui| ui.command()) {
@@ -893,33 +903,52 @@ impl App {
         }
     }
 
+    fn reconcile_windows_binding(
+        &mut self,
+        enabled: bool,
+    ) -> Option<native_bridge::integration_binding::Binding> {
+        use native_bridge::integration_binding::Binding;
+        if self.demo {
+            return None;
+        }
+        // Settings show the saved consent, not the temporarily suppressed binding.
+        self.win_v = consent::allows_win_v(&store::directory());
+        let outcome = if !enabled || !self.win_v {
+            disable_hook(&mut self.hook);
+            self.status = if self.win_v {
+                "Связь выключена: Win + V остаётся Windows."
+            } else {
+                ""
+            };
+            Some(Binding::NotOwned)
+        } else {
+            if self.hook.is_null() {
+                self.hook = enable_hook(self.hwnd);
+            }
+            if self.hook.is_null() {
+                self.status = "Win + V недоступно. Открой Clip через Ctrl + Alt + V.";
+                None
+            } else {
+                self.status = "";
+                Some(Binding::Owned)
+            }
+        };
+        // A visible history can be expensive to render. Do not put that work
+        // inside the Bridge caller's bounded acknowledgement.
+        unsafe { PostMessageW(self.hwnd, WINDOWS_BINDING_UI, 0, 0) };
+        outcome
+    }
+
     fn change_setting(&mut self, setting: panel::Setting) {
         use panel::Setting::*;
         match setting {
             WinV if !self.demo => {
-                let directory = store::directory();
-                if self.win_v {
-                    if consent::set_win_v(&directory, false).is_ok() {
-                        self.win_v = false;
-                        disable_hook(&mut self.hook);
-                        self.status = "";
-                    } else {
-                        self.status = "Не удалось изменить горячую клавишу";
-                    }
+                if consent::set_win_v(&store::directory(), !self.win_v).is_ok() {
+                    let _ = self.reconcile_windows_binding(integration::requested().unwrap_or(false));
                 } else {
-                    if consent::set_win_v(&directory, true).is_ok() {
-                        self.hook = enable_hook(self.hwnd);
-                        self.win_v = !self.hook.is_null();
-                        self.status = if self.win_v {
-                            ""
-                        } else {
-                            "Win + V недоступно. Открой Clip через Ctrl + Alt + V."
-                        };
-                    } else {
-                        self.status = "Не удалось сохранить выбор горячей клавиши";
-                    }
+                    self.status = "Не удалось изменить горячую клавишу";
+                    self.redraw();
                 }
-                self.redraw();
             }
             Startup if !self.demo => {
                 if !set_autostart(!autostarts()) {
@@ -1234,9 +1263,14 @@ fn enable_hook(hwnd: HWND) -> HHOOK {
         )
     };
     if !hook.is_null() {
+        WIN_V_EPOCH.with(|clock| clock.set(clock.get().wrapping_add(1)));
         HOOK_WINDOW.with(|v| v.set(hwnd));
     }
     hook
+}
+
+fn lparam_expired(epoch: LPARAM) -> bool {
+    WIN_V_EPOCH.with(|clock| clock.get() != epoch)
 }
 
 fn disable_hook(hook: &mut HHOOK) {
@@ -1244,6 +1278,7 @@ fn disable_hook(hook: &mut HHOOK) {
     HOOK_WINDOW.with(|target| target.set(null_mut()));
     SWALLOW_V.with(|v| v.set(false));
     if !hook.is_null() {
+        WIN_V_EPOCH.with(|clock| clock.set(clock.get().wrapping_add(1)));
         unsafe { UnhookWindowsHookEx(*hook) };
         *hook = null_mut();
     }
@@ -1321,7 +1356,7 @@ unsafe extern "system" fn win_v_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                             && !down(VK_MENU)))
                 {
                     if !swallowed {
-                        if PostMessageW(target, OPEN, 1, 0) == 0 {
+                        if PostMessageW(target, OPEN, 1, WIN_V_EPOCH.with(Cell::get)) == 0 {
                             return CallNextHookEx(null_mut(), code, wp, lp);
                         }
                         SWALLOW_V.with(|state| state.set(true));
