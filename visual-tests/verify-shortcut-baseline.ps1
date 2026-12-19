@@ -15,6 +15,13 @@ public static class ClipConsentQa {
     [StructLayout(LayoutKind.Explicit)] struct Device {[FieldOffset(0)]public Key key;[FieldOffset(0)]public Mouse mouse;}
     [StructLayout(LayoutKind.Sequential)] struct Input {public uint kind; public Device device;}
     delegate IntPtr Proc(int code,IntPtr wp,IntPtr lp);
+    delegate bool EnumProc(IntPtr hwnd,IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc fn,IntPtr param);
+    public static int WindowCount(uint pid) {
+        int count=0;
+        EnumWindows((hw,_)=>{if(Owner(hw)==pid) ++count;return true;},IntPtr.Zero);
+        return count;
+    }
     static readonly Proc CountTestV=Count;
     static IntPtr hook;
     const uint Tag=0x6E617469;
@@ -119,7 +126,8 @@ function Focus-Fixture {
 }
 function Open-Standalone {
     $script:App=Start-Process $exe -ArgumentList '--background' -PassThru
-    Await { [ClipConsentQa]::Owner([ClipConsentQa]::Controller()) -eq $App.Id } "Installed Clip did not open hidden controller (PID=$($App.Id), exited=$($App.HasExited))"
+    Await { [ClipConsentQa]::Owner([ClipConsentQa]::Controller()) -eq $App.Id -and [ClipConsentQa]::WindowCount($App.Id) -ge 2 } "Installed Clip did not open hidden controller (PID=$($App.Id), exited=$($App.HasExited))"
+    Start-Sleep -Milliseconds 650  # GPUI registers keys after creating the hidden controller
 }
 function Exit-Clip {
     Run-Setup $exe @('--exit')
@@ -130,7 +138,7 @@ function Probe-Key([int[]]$Mods,[bool]$ExpectClip,[bool]$ExpectPassed,[string]$P
     Focus-Fixture
     [ClipConsentQa]::VDown=0; [ClipConsentQa]::VUp=0
     [ClipConsentQa]::Chord(0x56,$Mods)
-    if($ExpectClip){Await { Is-ClipForeground } "$Phase did not open the installed Clip"}
+    if($ExpectClip){Await { Is-ClipForeground } "$Phase did not open the installed Clip (tagged V $([ClipConsentQa]::VDown)/$([ClipConsentQa]::VUp))"}
     if($ExpectPassed){Await { [ClipConsentQa]::VDown -eq 1 -and [ClipConsentQa]::VUp -eq 1 } "$Phase did not pass the chord to Windows hook chain"}
     Start-Sleep -Milliseconds 400
     [Windows.Forms.Application]::DoEvents()
@@ -166,10 +174,17 @@ try {
     if((Test-Path $choice) -or (Test-Path $legacy)){throw 'Installer unexpectedly created a permission fixture'}
     Open-Standalone
     Probe-Key @(0x5B) $true $false 'published 0.9.6 intercepts Win+V with no saved consent'
+    $hwnd=[ClipConsentQa]::GetForegroundWindow()
+    [ClipConsentQa]::Click($hwnd,62,22)
+    Start-Sleep -Milliseconds 250
+    [ClipConsentQa]::Chord(0x23,@())
+    [ClipConsentQa]::Chord(0x0D,@())
+    Start-Sleep -Milliseconds 250
+    [ClipConsentQa]::Click($hwnd,35,69)
+    Await { Test-Path $legacy -PathType Leaf } 'Actual legacy More → Settings → Win+V control did not save off'
+    Write-Host "PASS $Family real 0.9.6 settings toggle"
     Close-Panel
     Exit-Clip
-    New-Item -ItemType Directory -Force $profile | Out-Null
-    [IO.File]::WriteAllText($legacy,'')
     Open-Standalone
     Probe-Key @(0x5B) $false $true 'published 0.9.6 legacy opt-out lets Win+V reach Windows'
     Probe-Key @(0x11,0x12) $true $true 'published 0.9.6 alternate shortcut works'
