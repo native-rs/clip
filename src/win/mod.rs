@@ -64,6 +64,7 @@ thread_local! {
     // Cache the actual window geometry: SetWindowRgn can dispatch window messages.
     static SHAPED: Cell<Option<(HWND, [i32; 5])>> = const { Cell::new(None) };
     static SWALLOW_V:Cell<bool>=const{Cell::new(false)};
+    static WIN_V_EPOCH:Cell<isize>=const{Cell::new(0)};
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -468,6 +469,7 @@ impl App {
     fn message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         unsafe {
             match msg {
+                OPEN if wp != 0 && (self.hook.is_null() || lparam_expired(lp)) => (),
                 OPEN if wp != 0 && IsWindowVisible(self.hwnd) != 0 => self.hide(true),
                 OPEN => self.show(),
                 DISMISS
@@ -1261,9 +1263,14 @@ fn enable_hook(hwnd: HWND) -> HHOOK {
         )
     };
     if !hook.is_null() {
+        WIN_V_EPOCH.with(|clock| clock.set(clock.get().wrapping_add(1)));
         HOOK_WINDOW.with(|v| v.set(hwnd));
     }
     hook
+}
+
+fn lparam_expired(epoch: LPARAM) -> bool {
+    WIN_V_EPOCH.with(|clock| clock.get() != epoch)
 }
 
 fn disable_hook(hook: &mut HHOOK) {
@@ -1271,6 +1278,7 @@ fn disable_hook(hook: &mut HHOOK) {
     HOOK_WINDOW.with(|target| target.set(null_mut()));
     SWALLOW_V.with(|v| v.set(false));
     if !hook.is_null() {
+        WIN_V_EPOCH.with(|clock| clock.set(clock.get().wrapping_add(1)));
         unsafe { UnhookWindowsHookEx(*hook) };
         *hook = null_mut();
     }
@@ -1348,7 +1356,7 @@ unsafe extern "system" fn win_v_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                             && !down(VK_MENU)))
                 {
                     if !swallowed {
-                        if PostMessageW(target, OPEN, 1, 0) == 0 {
+                        if PostMessageW(target, OPEN, 1, WIN_V_EPOCH.with(Cell::get)) == 0 {
                             return CallNextHookEx(null_mut(), code, wp, lp);
                         }
                         SWALLOW_V.with(|state| state.set(true));
