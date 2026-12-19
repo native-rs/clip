@@ -1,0 +1,57 @@
+name: Replay exact Clip consent candidate package
+on:
+  push:
+    branches: [qa/clip-explicit-consent-package-replay]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [inno, native-preview]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Wait for exact earlier commit's immutable packaged fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $head = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50462707591" --jq .head_sha
+          if ($head -ne "5dc2522e510c1676c8533a6c0f31608fda19312c") { throw "Wrong source run: $head" }
+          for($i=0;$i -lt 65;$i++){
+            $artifacts = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50462707591/artifacts" | ConvertFrom-Json
+            $names = @($artifacts.artifacts | Where-Object { !$_.expired } | ForEach-Object name)
+            if ('package-digests' -in $names -and 'clip-setup-windows-x64' -in $names -and 'preview-setup' -in $names) {exit 0}
+            if ((gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50462707591" --jq .status) -eq 'completed') {throw 'Exact run ended before creating all packages'}
+            Start-Sleep -Seconds 12
+          }
+          throw 'Candidate artifacts not present'
+      - uses: actions/download-artifact@v6
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+          run-id: 50462707591
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: dist/packages/
+          run-id: 50462707591
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks/
+          run-id: 50462707591
+          github-token: ${{ github.token }}
+      - name: Exercise candidate installer and real Settings
+        env:
+          FAMILY: ${{ matrix.lane }}
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-shortcut-consent.ps1 -Family $env:FAMILY
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
