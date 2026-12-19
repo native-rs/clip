@@ -196,15 +196,15 @@ try {
     Run-Setup $setup $setupArgs
     Ack 'persist' 'off' 'Deferred'
     Open-Standalone
+    Probe-Key @(0x5B) $false $true 'cold off/no consent passes Win+V before any Bridge reconcile'
     Ack 'check' 'off' 'Applied(NotOwned)'
-    Probe-Key @(0x5B) $false $true 'cold off/no consent passes Win+V'
     Ack 'persist' 'on' 'Applied(NotOwned)'
     Probe-Key @(0x5B) $false $true 'Hub enable does not create consent'
     Probe-Key @(0x11,0x12) $true $true 'standalone Ctrl+Alt+V with no consent'
     Toggle-Setting $true
     Close-Panel
+    Probe-Key @(0x5B) $true $false 'local Settings alone acquires Win+V with explicit consent'
     Ack 'check' 'on' 'Applied(Owned)'
-    Probe-Key @(0x5B) $true $false 'live with explicit consent owns Win+V'
     Close-Panel
     Ack 'persist' 'off' 'Applied(NotOwned)'
     if(!(Test-Path $choice -PathType Container)){throw 'Hub OFF erased local consent'}
@@ -216,14 +216,14 @@ try {
     Exit-Clip
     Ack 'check' 'off' 'Deferred'
     Open-Standalone
+    Probe-Key @(0x5B) $false $true 'cold restart respects OFF despite saved positive consent before any Bridge reconcile'
     Ack 'check' 'off' 'Applied(NotOwned)'
-    Probe-Key @(0x5B) $false $true 'cold restart respects OFF despite saved positive consent'
     Ack 'persist' 'on' 'Applied(Owned)'
     Probe-Key @(0x5B) $true $false 'live re-enable reacquires with saved explicit consent'
     Toggle-Setting $false
     Close-Panel
+    Probe-Key @(0x5B) $false $true 'local Settings alone releases Win+V on explicit withdrawal while Hub is enabled'
     Ack 'check' 'on' 'Applied(NotOwned)'
-    Probe-Key @(0x5B) $false $true 'explicit withdrawal wins while Hub is enabled'
     Exit-Clip
     Run-Setup (Join-Path $dir $remove) $setupArgs
     Await { !(Test-Path (Join-Path $dir $remove)) } 'Owned uninstaller did not clean up'
