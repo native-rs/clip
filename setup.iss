@@ -2,7 +2,7 @@
 [Setup]
 AppId=Buffer.Clipboard
 AppName=Clip
-AppVersion=0.9.5
+AppVersion=0.9.6
 AppPublisher=native.
 DefaultDirName={localappdata}\Programs\Buffer
 DefaultGroupName=Clip
@@ -16,7 +16,7 @@ WizardSmallImageFile=assets\setup-mark.bmp
 SetupIconFile=assets\buffer.ico
 UninstallDisplayIcon={app}\buffer.ico
 OutputDir=dist
-OutputBaseFilename=Clip-Setup-0.9.5
+OutputBaseFilename=Clip-Setup-0.9.6
 Compression=lzma2
 SolidCompression=yes
 
@@ -44,6 +44,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\Buffer.exe"; Parameters: "--native-register"; Flags: runhidden waituntilterminated
 Filename: "{app}\Buffer.exe"; Description: "Открыть Clip"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\Buffer.exe"; Parameters: "--native-unregister"; Flags: runhidden waituntilterminated; RunOnceId: "native-clip-unregister"
 
 [Messages]
 WelcomeLabel1=Установка Clip
@@ -91,7 +94,9 @@ begin
   if not RestartAfterUpdate then Exit;
   AppFile := AddBackslash(ExpandConstant('{param:DIR|}')) + 'Buffer.exe';
   if FileExists(AppFile) then
-    Exec(AppFile, '--background', ExtractFileDir(AppFile), SW_HIDE, ewNoWait, ResultCode);
+    { --background keeps Clip hidden at startup. SW_HIDE would override its first
+      explicit ShowWindow, so the first hotkey after an update would not show the panel. }
+    Exec(AppFile, '--background', ExtractFileDir(AppFile), SW_SHOWNORMAL, ewNoWait, ResultCode);
 end;
 
 function FlagPath(): String;

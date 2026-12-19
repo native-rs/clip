@@ -1,4 +1,8 @@
+#[path = "more_keys.rs"]
+pub(crate) mod more_keys;
+
 use crate::desktop::Desktop;
+use more_keys::{MenuKey, MoreItem, menu_key};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::{prelude::*, *};
 use native_ui::{Rgb, gpui_kit::gpui_rgb};
@@ -93,7 +97,47 @@ fn describe(r: &Value) -> (&'static [u8], String, String) {
     (path, title, detail)
 }
 
+fn focus_ring(theme: native_ui::gpui_kit::NativeTheme) -> Div {
+    let t = theme.tokens;
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .bottom_0()
+        .left_0()
+        .rounded(px(f32::from(t.metrics.control_radius)))
+        .border(px(f32::from(t.metrics.focus_width)))
+        .border_color(gpui_rgb(t.colors.focus))
+}
+
+impl MoreItem {
+    fn action(self) -> Value {
+        match self {
+            Self::Text => json!({"action":"filter","view":"text"}),
+            Self::Queue => json!({"action":"filter","view":"queue"}),
+            Self::Pause => json!({"action":"change_setting","setting":"pause"}),
+            Self::Clear => json!({"ui":"clear"}),
+            Self::Preferences => json!({"ui":"prefs"}),
+        }
+    }
+}
+
 impl Desktop {
+    fn focus_visible(handle: &FocusHandle, w: &Window) -> bool {
+        w.is_window_active() && w.last_input_was_keyboard() && handle.is_focused(w)
+    }
+
+    pub(crate) fn dismiss_more(&mut self) {
+        self.local["more"] = json!(false);
+        self.more_selected = None;
+    }
+
+    fn open_more(&mut self, w: &mut Window, cx: &mut Context<Self>, item: Option<MoreItem>) {
+        self.local["more"] = json!(true);
+        self.more_selected = item;
+        w.focus(&self.menu_focus, cx);
+    }
+
     fn tool(
         &self,
         id: impl Into<SharedString>,
@@ -208,12 +252,20 @@ impl Desktop {
 
     pub(crate) fn act(&mut self, a: Value, w: &mut Window, cx: &mut Context<Self>) {
         let open = self.local["more"] == true;
-        self.local["more"] = json!(false);
+        if open {
+            self.dismiss_more();
+            if self.menu_focus.is_focused(w) {
+                w.focus(&self.more_focus, cx);
+            }
+        }
         if a["ui"] != "clear" {
             self.local["clear"] = json!(false);
         }
         match a["ui"].as_str() {
-            Some("more") => self.local["more"] = json!(!open),
+            Some("more") if !open => {
+                let item = w.last_input_was_keyboard().then(MoreItem::first);
+                self.open_more(w, cx, item);
+            }
             Some("reset") => {
                 self.reset(w, cx);
                 (self.send)(json!({"action":"search","query":""}));
@@ -267,13 +319,55 @@ impl Desktop {
         let n = self.data["paint"]["rows"].as_array().map_or(0, Vec::len);
         let key = e.keystroke.key.as_str();
         let modifiers = e.keystroke.modifiers;
+        let modified = modifiers.control || modifiers.alt || modifiers.platform;
+        let in_search = self.query.read(cx).focus_handle(cx).is_focused(w);
+        let in_more = self.more_focus.is_focused(w);
         if self.local["more"] == true {
-            self.local["more"] = json!(false);
-            if key == "escape" {
-                return;
+            // Do not let any popup key fall through to history, or synthesize an
+            // opener click on key-up after we restore focus.
+            w.prevent_default();
+            cx.stop_propagation();
+            let modified = modified || (modifiers.shift && key != "tab");
+            match menu_key(self.more_selected, key, modified, e.is_held) {
+                MenuKey::Highlight(item) => self.more_selected = Some(item),
+                MenuKey::Activate(item) => self.act(item.action(), w, cx),
+                MenuKey::Dismiss => {
+                    self.dismiss_more();
+                    w.focus(&self.more_focus, cx);
+                }
+                MenuKey::FocusSearch => {
+                    self.dismiss_more();
+                    self.query.update(cx, |v, cx| v.focus(w, cx));
+                }
+                MenuKey::Consume => (),
+            }
+            return;
+        }
+        if self.page == "main" && key == "tab" && !modified {
+            w.prevent_default();
+            cx.stop_propagation();
+            if in_search || (!in_more && modifiers.shift) {
+                w.focus(&self.more_focus, cx);
+            } else {
+                self.query.update(cx, |v, cx| v.focus(w, cx));
+            }
+            return;
+        }
+        if self.page == "main" && in_more && !modified {
+            match key {
+                "up" | "down" => {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    let item = if key == "up" { MoreItem::last() } else { MoreItem::first() };
+                    self.open_more(w, cx, Some(item));
+                    return;
+                }
+                // The focused GPUI button handles Enter/Space on release.
+                // Keep it out of Clip's existing history selection shortcut.
+                "enter" | "space" => return,
+                _ => (),
             }
         }
-        let in_search = self.query.read(cx).focus_handle(cx).is_focused(w);
         match key {
             "escape" if self.page != "main" => self.act(json!({"ui":"prefs"}), w, cx),
             "escape" if !self.search.is_empty() => self.act(json!({"ui":"reset"}), w, cx),
@@ -300,7 +394,7 @@ impl Desktop {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> Div {
+    fn header(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let prefs = self.page == "settings";
         let c = self.theme.tokens.colors;
         let mut head = div()
@@ -363,7 +457,13 @@ impl Desktop {
                     json!({"ui":"more"}),
                     cx,
                 )
-                .when(self.local["more"] == true, |d| d.bg(gpui_rgb(c.hover))),
+                .relative()
+                .track_focus(&self.more_focus)
+                .role(Role::Button)
+                .aria_label("Ещё")
+                .aria_expanded(self.local["more"] == true)
+                .when(self.local["more"] == true, |d| d.bg(gpui_rgb(c.hover)))
+                .when(Self::focus_visible(&self.more_focus, w), |d| d.child(focus_ring(self.theme))),
             );
         }
         head.child(self.tool(
@@ -375,11 +475,14 @@ impl Desktop {
         ))
     }
 
-    fn more_menu(&self, cx: &mut Context<Self>) -> Div {
+    fn more_menu(&self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = self.theme.tokens.colors;
         let paused = self.data["settings"]["paused"] == true;
         let queue = self.data["paint"]["queue"].as_u64().unwrap_or_default();
         let mut menu = div()
+            .id("clip-more-menu")
+            .track_focus(&self.menu_focus)
+            .role(Role::Menu)
             .absolute()
             .top(px(40.))
             .right(px(44.))
@@ -397,53 +500,29 @@ impl Desktop {
                 if f32::from(e.position.y) <= 40. && (width - 78. ..width - 46.).contains(&x) {
                     return;
                 }
-                this.local["more"] = json!(false);
+                this.dismiss_more();
+                if window.is_window_active() && this.menu_focus.is_focused(window) {
+                    window.focus(&this.more_focus, cx);
+                }
                 cx.notify();
             }));
-        for (id, path, label, action) in [
-            (
-                "more-text",
-                glyph!("text_t"),
-                "Только текст".to_owned(),
-                json!({"action":"filter","view":"text"}),
-            ),
-            (
-                "more-queue",
-                glyph!("list"),
-                format!("Очередь · {queue}"),
-                json!({"action":"filter","view":"queue"}),
-            ),
-            (
-                "more-pause",
-                if paused {
-                    glyph!("play")
-                } else {
-                    glyph!("pause")
-                },
-                if paused {
-                    "Возобновить историю"
-                } else {
-                    "Приостановить историю"
-                }
-                .to_owned(),
-                json!({"action":"change_setting","setting":"pause"}),
-            ),
-            (
-                "more-clear",
-                glyph!("delete"),
-                "Удалить незакреплённые…".to_owned(),
-                json!({"ui":"clear"}),
-            ),
-            (
-                "more-prefs",
-                glyph!("settings"),
-                "Настройки".to_owned(),
-                json!({"ui":"prefs"}),
-            ),
-        ] {
+        for item in MoreItem::ITEMS {
+            let (id, path, label) = match item {
+                MoreItem::Text => ("more-text", glyph!("text_t"), "Только текст".to_owned()),
+                MoreItem::Queue => ("more-queue", glyph!("list"), format!("Очередь · {queue}")),
+                MoreItem::Pause => (
+                    "more-pause",
+                    if paused { glyph!("play") } else { glyph!("pause") },
+                    if paused { "Возобновить историю" } else { "Приостановить историю" }.to_owned(),
+                ),
+                MoreItem::Clear => ("more-clear", glyph!("delete"), "Удалить незакреплённые…".to_owned()),
+                MoreItem::Preferences => ("more-prefs", glyph!("settings"), "Настройки".to_owned()),
+            };
             menu = menu.child(
                 div()
                     .id(id)
+                    .relative()
+                    .role(Role::MenuItem)
                     .h(px(32.))
                     .flex()
                     .items_center()
@@ -454,9 +533,12 @@ impl Desktop {
                     .hover(move |d| d.bg(gpui_rgb(c.hover)))
                     .child(icon(path, 16., c.ink))
                     .child(label)
+                    .when(self.more_selected == Some(item) && Self::focus_visible(&self.menu_focus, w), |d| {
+                        d.bg(gpui_rgb(c.selected)).child(focus_ring(self.theme))
+                    })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();
-                        this.act(action.clone(), w, cx);
+                        this.act(item.action(), w, cx);
                         cx.notify();
                     })),
             );
@@ -531,9 +613,11 @@ impl Desktop {
         pane
     }
 
-    fn search_field(&self, cx: &mut Context<Self>) -> Div {
+    fn search_field(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let c = self.theme.tokens.colors;
+        let keyboard = Self::focus_visible(&self.query.read(cx).focus_handle(cx), w);
         div()
+            .relative()
             .flex()
             .mx(px(12.))
             .h(px(32.))
@@ -547,6 +631,7 @@ impl Desktop {
             .border_color(gpui_rgb(c.edge))
             .child(icon(glyph!("search"), 16., c.muted))
             .child(div().min_w_0().flex_1().h_full().child(self.query.clone()))
+            .when(keyboard, |d| d.child(focus_ring(self.theme)))
             .when(!self.search.is_empty(), |d| {
                 d.child(
                     self.tool(
@@ -857,7 +942,7 @@ impl Desktop {
             .when(!cfg!(windows), |d| {
                 d.rounded_t(px(f32::from(self.theme.tokens.metrics.window_radius)))
             })
-            .child(self.header(cx));
+            .child(self.header(w, cx));
         if self.page == "settings" {
             body = body.child(self.settings_page(cx));
         } else {
@@ -905,7 +990,7 @@ impl Desktop {
                 );
             }
             body = body
-                .child(self.search_field(cx))
+                .child(self.search_field(w, cx))
                 .child(self.tabs(cx))
                 .child(self.entries(cx));
         }
@@ -913,7 +998,7 @@ impl Desktop {
             .child(body)
             .child(self.footer(f32::from(w.viewport_size().width) < 380.))
             .when(self.local["more"] == true && self.page == "main", |d| {
-                d.child(self.more_menu(cx))
+                d.child(self.more_menu(w, cx))
             })
     }
 }

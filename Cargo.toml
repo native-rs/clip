@@ -1,6 +1,6 @@
 [package]
 name = "rust-clipboard"
-version = "0.9.5"
+version = "0.9.6"
 edition = "2024"
 description = "Clip — локальная история буфера обмена Windows"
 repository = "https://github.com/native-rs/clip"
@@ -42,6 +42,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+find-msvc-tools = "0.1"
 
 [profile.release]
 lto = "thin"
