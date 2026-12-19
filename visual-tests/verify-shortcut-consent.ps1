@@ -201,7 +201,8 @@ try {
             Close-Panel
             Probe-Key @(0x5B) $true $false 'public 0.9.6 explicit ON uses Win+V but persists no affirmative record'
         }
-        Close-Panel
+        # The supported shutdown command closes the old instance whether its
+        # panel has foreground or not; Escape behavior has its own gate.
         Exit-Clip
         $hadLegacyOff=Test-Path $legacy -PathType Leaf
         $legacyDigest=if($hadLegacyOff){(Get-FileHash $legacy -Algorithm SHA256).Hash}else{''}
@@ -221,7 +222,6 @@ try {
         Toggle-Setting $true
         Close-Panel
         Probe-Key @(0x5B) $true $false "$Scenario new affirmative choice uses Win+V"
-        Close-Panel
         Exit-Clip
         Run-Setup (Join-Path $dir $remove) $setupArgs
         Await { !(Test-Path (Join-Path $dir $remove)) } 'Owned uninstaller did not clean up'
