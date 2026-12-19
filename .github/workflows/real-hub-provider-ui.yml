@@ -13,6 +13,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Parse the actual PowerShell UI fixture before rebuilding Hub
+        run: |
+          foreach ($script in 'visual-tests/verify-hub-link-clip.ps1','visual-tests/hub-link-menu.ps1') {
+            $tokens=$null; $errors=$null
+            $null=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path,[ref]$tokens,[ref]$errors)
+            if ($errors) {throw ($errors | Out-String)}
+          }
       - name: Trust only the native package from exact reviewed provider CI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,6 +57,10 @@ jobs:
           & $iscc setup.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (!(Test-Path dist/Hub-Setup-0.6.10-x64.exe)) {throw 'Expected normal Hub installer output'}
+      - uses: actions/upload-artifact@v5
+        with:
+          name: exact-built-hub-setup
+          path: exact-hub/dist/Hub-Setup-0.6.10-x64.exe
       - name: Operate the real Hub card menu, prove effect with independent input
         env:
           HUB_INNER: ${{ steps.hub.outputs.inner }}

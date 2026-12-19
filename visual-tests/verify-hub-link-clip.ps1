@@ -1,5 +1,5 @@
 # Verify actual Hub card integration against the exact Windows Clip payload.
-param([Parameter(Mandatory)][string]$HubSetupFile,[Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}
+param([Parameter(Mandatory)][string]$HubSetupFile,[Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ExpectedHubInner)
 $ErrorActionPreference='Stop'
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable Windows fixture only'}
 Add-Type -AssemblyName System.Windows.Forms
