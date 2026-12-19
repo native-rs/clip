@@ -1,4 +1,5 @@
 mod clip;
+mod consent;
 mod panel;
 mod paste;
 mod store;
@@ -188,8 +189,12 @@ pub fn run() {
                         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                         b'B' as u32,
                     ) != 0;
-                    if app.win_v {
+                    if consent::allows_win_v(&store::directory()) {
                         app.hook = enable_hook(hwnd);
+                        app.win_v = !app.hook.is_null();
+                        if !app.win_v {
+                            app.status = "Win + V недоступно. Открой Clip через Ctrl + Alt + V.";
+                        }
                     }
                 }
                 APP.with(|state| *state.borrow_mut() = Some(app));
@@ -443,7 +448,7 @@ impl App {
             hook: null_mut(),
             fallback: false,
             queue_key: false,
-            win_v: !store::directory().join("keep-system-win-v").exists(),
+            win_v: false,
             listen: false,
             paused: false,
             sequence: 0,
@@ -893,26 +898,26 @@ impl App {
         match setting {
             WinV if !self.demo => {
                 let directory = store::directory();
-                let flag = directory.join("keep-system-win-v");
                 if self.win_v {
-                    if std::fs::create_dir_all(directory)
-                        .and_then(|_| std::fs::write(&flag, []))
-                        .is_ok()
-                    {
+                    if consent::set_win_v(&directory, false).is_ok() {
                         self.win_v = false;
-                        if !self.hook.is_null() {
-                            unsafe { UnhookWindowsHookEx(self.hook) };
-                            self.hook = null_mut();
-                        }
-                        SWALLOW_V.with(|v| v.set(false));
+                        disable_hook(&mut self.hook);
+                        self.status = "";
                     } else {
                         self.status = "Не удалось изменить горячую клавишу";
                     }
-                } else if std::fs::remove_file(flag).is_ok() {
-                    self.win_v = true;
-                    self.hook = enable_hook(self.hwnd);
                 } else {
-                    self.status = "Не удалось изменить горячую клавишу";
+                    if consent::set_win_v(&directory, true).is_ok() {
+                        self.hook = enable_hook(self.hwnd);
+                        self.win_v = !self.hook.is_null();
+                        self.status = if self.win_v {
+                            ""
+                        } else {
+                            "Win + V недоступно. Открой Clip через Ctrl + Alt + V."
+                        };
+                    } else {
+                        self.status = "Не удалось сохранить выбор горячей клавиши";
+                    }
                 }
                 self.redraw();
             }
@@ -1210,10 +1215,8 @@ impl App {
 
     fn shutdown(&mut self) {
         self.writer.take();
+        disable_hook(&mut self.hook);
         unsafe {
-            if !self.hook.is_null() {
-                UnhookWindowsHookEx(self.hook);
-            }
             UnregisterHotKey(self.hwnd, OPEN_KEY);
             UnregisterHotKey(self.hwnd, NEXT_KEY);
             RemoveClipboardFormatListener(self.hwnd);
@@ -1222,14 +1225,27 @@ impl App {
 }
 
 fn enable_hook(hwnd: HWND) -> HHOOK {
-    HOOK_WINDOW.with(|v| v.set(hwnd));
-    unsafe {
+    let hook = unsafe {
         SetWindowsHookExW(
             WH_KEYBOARD_LL,
             Some(win_v_hook),
             GetModuleHandleW(null()),
             0,
         )
+    };
+    if !hook.is_null() {
+        HOOK_WINDOW.with(|v| v.set(hwnd));
+    }
+    hook
+}
+
+fn disable_hook(hook: &mut HHOOK) {
+    // Stop taking new chords even if Windows reports an error removing the handler.
+    HOOK_WINDOW.with(|target| target.set(null_mut()));
+    SWALLOW_V.with(|v| v.set(false));
+    if !hook.is_null() {
+        unsafe { UnhookWindowsHookEx(*hook) };
+        *hook = null_mut();
     }
 }
 
@@ -1287,7 +1303,8 @@ fn example_history() -> History {
 
 unsafe extern "system" fn win_v_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if code == HC_ACTION as i32 {
+        let target = HOOK_WINDOW.with(Cell::get);
+        if code == HC_ACTION as i32 && !target.is_null() {
             let event = &*(lp as *const KBDLLHOOKSTRUCT);
             if event.vkCode == b'V' as u32 {
                 let up = matches!(wp as u32, WM_KEYUP | WM_SYSKEYUP);
@@ -1304,10 +1321,12 @@ unsafe extern "system" fn win_v_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
                             && !down(VK_MENU)))
                 {
                     if !swallowed {
+                        if PostMessageW(target, OPEN, 1, 0) == 0 {
+                            return CallNextHookEx(null_mut(), code, wp, lp);
+                        }
                         SWALLOW_V.with(|state| state.set(true));
                         // Keep Explorer from reading the released Win key as "open Start".
                         send_keys(&[input(0xe8, 0), input(0xe8, KEYEVENTF_KEYUP)]);
-                        HOOK_WINDOW.with(|window| PostMessageW(window.get(), OPEN, 1, 0));
                     }
                     return 1;
                 }
