@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  NATIVE_SETUP_REV: 2854a4a754d070db15866ab7317e60e39a7a9147
+  NATIVE_SETUP_REV: e35bcb816ac96abe8dcdbe488a73974c11974236
 jobs:
   test:
     runs-on: windows-latest
@@ -181,8 +181,65 @@ jobs:
           path: dist/packages/Clip-Preview-Setup-*-x64.exe
           if-no-files-found: error
 
-  preview:
+      - name: Record both package digests from this build
+        run: |
+          New-Item checks -Type Directory -Force | Out-Null
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          if (!$version) { throw 'Missing workspace version' }
+          $version | Set-Content checks/version.txt
+          (Get-FileHash "dist/Clip-Setup-$version.exe").Hash | Set-Content checks/inno.sha256
+          (Get-FileHash "dist/packages/Clip-Preview-Setup-$version-x64.exe").Hash | Set-Content checks/preview.sha256
+      - uses: actions/upload-artifact@v5
+        with:
+          name: package-digests
+          path: checks/
+          if-no-files-found: error
+
+  gate:
     needs: test
+    runs-on: windows-2025
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [inno, native-preview, locked-uninstaller]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: dist/packages/
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks/
+      - if: matrix.lane != 'locked-uninstaller'
+        env:
+          CLIP_REPLAY_LANE: ${{ matrix.lane }}
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-published-upgrade.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - if: matrix.lane == 'locked-uninstaller'
+        run: |
+          $version = (Get-Content checks/version.txt -Raw).Trim()
+          ./visual-tests/verify-locked-upgrade.ps1 -NewSetup "dist/packages/Clip-Preview-Setup-$version-x64.exe" -ExpectedSha (Get-Content checks/preview.sha256 -Raw).Trim()
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: aggregate-proof-${{ matrix.lane }}
+          path: |
+            upgrade-evidence/*.json
+            evidence/*.json
+          if-no-files-found: warn
+
+  preview:
+    needs: [test, gate]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
