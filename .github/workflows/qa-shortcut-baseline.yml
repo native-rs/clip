@@ -1,0 +1,36 @@
+name: Observe Win+V in published Clip 0.9.6
+on:
+  push:
+    branches: [qa/clip-v096-system-shortcut-baseline]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [inno, native-preview]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch SHA-pinned regular Latest installers and observe normal hotkeys
+        env:
+          FAMILY: ${{ matrix.lane }}
+        run: |
+          New-Item -ItemType Directory -Force checks, dist/packages | Out-Null
+          '0.9.6' | Set-Content checks/version.txt
+          'eac417a787880c97787fdded926568e066dec445ae34b78d0eb82d7e3b1827e2' | Set-Content checks/preview.sha256
+          'b149b398846db45548c35bad6ebc50449b1885074c9fb9355c56be52f446c913' | Set-Content checks/inno.sha256
+          if ($env:FAMILY -eq 'inno') {
+            $asset='Clip-Setup-0.9.6.exe'
+            $path="dist/$asset"
+          } else {
+            $asset='Clip-Preview-Setup-0.9.6-x64.exe'
+            $path="dist/packages/$asset"
+          }
+          Invoke-WebRequest "https://github.com/native-rs/clip/releases/download/v0.9.6/$asset" -OutFile $path
+          pwsh -NoLogo -NoProfile -STA -File visual-tests/verify-shortcut-baseline.ps1 -Family $env:FAMILY
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
