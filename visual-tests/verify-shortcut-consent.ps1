@@ -176,7 +176,7 @@ try {
     Probe-Key @(0x11,0x12) $true $true 'fresh Ctrl+Alt+V opens without any helper'
     Toggle-Setting $true
     Close-Panel
-    Probe-Key @(0x5B,0x11) $false $true 'other Win chords are not intercepted'
+    Probe-Key @(0x11) $false $true 'normal Ctrl+V is not intercepted'
     Probe-Key @(0x5B) $true $false 'explicit opt-in uses Win+V'
     Close-Panel
     Exit-Clip
