@@ -1,0 +1,55 @@
+name: Clip exact installed provider behavior replay
+on:
+  push:
+    branches: [qa/clip-live-exact-behavior-replay]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [inno, native-preview]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require existing test artifact from the exact previous provider build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/50470191596" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_sha -ne '5ce6b90fb7aea97bcddb8e984cbffd55d0569a66') { throw 'Unexpected provider workflow head' }
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50470191596
+          name: clip-setup-windows-x64
+          path: dist/
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50470191596
+          name: preview-setup
+          path: dist/packages/
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50470191596
+          name: package-digests
+          path: checks/
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50470191596
+          name: windows-binding-probe
+          path: verify/
+      - name: Verify live and cold Win+V with the existing actual installed app
+        env:
+          FAMILY: ${{ matrix.lane }}
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-live-windows-binding.ps1 -Family $env:FAMILY -Probe verify/verify_windows_binding.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
