@@ -238,8 +238,39 @@ jobs:
             evidence/*.json
           if-no-files-found: warn
 
+  shortcut-consent:
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [inno, native-preview]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: dist/packages/
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks/
+      - name: Test real shortcuts, settings, and fallback with only Clip installed
+        env:
+          FAMILY: ${{ matrix.lane }}
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-shortcut-consent.ps1 -Family $env:FAMILY
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   preview:
-    needs: [test, gate]
+    needs: [test, gate, shortcut-consent]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
