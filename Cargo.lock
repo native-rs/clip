@@ -2816,8 +2816,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-bridge"
+version = "0.1.0"
+source = "git+https://github.com/native-rs/bridge?rev=9e259f8dda250699f5ff937f9549b802e9d83e2e#9e259f8dda250699f5ff937f9549b802e9d83e2e"
+dependencies = [
+ "native-contracts 0.1.0 (git+https://github.com/native-rs/bridge?rev=9e259f8dda250699f5ff937f9549b802e9d83e2e)",
+ "serde_json",
+ "thiserror",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "native-contracts"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "native-contracts"
+version = "0.1.0"
+source = "git+https://github.com/native-rs/sdk?rev=20a032efec294e3efb025d9d46b6d5470c52b8b6#20a032efec294e3efb025d9d46b6d5470c52b8b6"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "native-contracts"
+version = "0.1.0"
+source = "git+https://github.com/native-rs/bridge?rev=9e259f8dda250699f5ff937f9549b802e9d83e2e#9e259f8dda250699f5ff937f9549b802e9d83e2e"
 dependencies = [
  "serde",
  "serde_json",
@@ -4014,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "rust-clipboard"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -4023,7 +4054,9 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
- "native-contracts",
+ "native-bridge",
+ "native-contracts 0.1.0",
+ "native-contracts 0.1.0 (git+https://github.com/native-rs/sdk?rev=20a032efec294e3efb025d9d46b6d5470c52b8b6)",
  "native-ui",
  "raw-window-handle",
  "semver",
@@ -5743,6 +5776,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
+dependencies = [
+ "windows-targets",
 ]
 
 [[package]]
