@@ -5,9 +5,9 @@
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="media/logo-dark.svg"><img src="media/logo-light.svg" width="24" height="24" alt=""></picture> Скопировал ссылку, потом картинку, потом файл? Открой историю с клавиатуры, найди нужное и вставь.
 
-## Clip 0.9.3 · предварительная сборка
+**[Скачать Clip для Windows 11 x64](https://github.com/native-rs/clip/releases/latest)** · [Все выпуски](https://github.com/native-rs/clip/releases)
 
-**[Скачать Clip 0.9.3 Preview для Windows 11 x64](https://github.com/native-rs/clip/releases/download/v0.9.3/Clip-Preview-Setup-0.9.3-x64.exe)** · [SHA-256](https://github.com/native-rs/clip/releases/download/v0.9.3/Clip-Preview-Setup-0.9.3-x64.exe.sha256) · [Все выпуски](https://github.com/native-rs/clip/releases)
+В последнем выпуске **Clip-Setup-….exe** обновляет обычную установку. Для Clip из Hub нажми **Обновить** в Hub или выбери **Clip-Preview-Setup-…-x64.exe**. У каждого файла рядом есть его `.sha256`.
 
 Вызови историю через Win + V или Ctrl + Alt + V. Введи часть текста или выбери фильтр. Стрелками выбери запись и нажми Enter. Запись попадёт в буфер. Если Clip показывает «Вставить», он попробует сразу вставить её в ранее активное стандартное поле Windows. В остальных приложениях нажми Ctrl + V. Нажми на булавку справа от записи и выбери «Важное» в фильтре. В настройках можно приостановить сохранение новых записей. В шапке появится кнопка снимка, если установлен Срез и разрешена связь. При захвате окно Clip скрывается.
 
