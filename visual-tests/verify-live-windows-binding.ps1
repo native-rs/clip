@@ -100,7 +100,7 @@ $profile=Join-Path $env:RUNNER_TEMP "Clip-live-binding-$Family"
 $env:BUFFER_TEST_DIR=$profile
 $choice=Join-Path $profile 'use-clip-win-v-v1'
 $legacy=Join-Path $profile 'keep-system-win-v'
-$probe=Join-Path $env:LOCALAPPDATA 'native/components'
+$componentMarkers=Join-Path $env:LOCALAPPDATA 'native/components'
 $version=(Get-Content 'checks/version.txt' -Raw).Trim()
 if ($Family -eq 'inno') {
     $setup=(Resolve-Path "dist/Clip-Setup-$version.exe").Path
@@ -129,7 +129,7 @@ $arpPath=Join-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' $
 if((Test-Path $profile) -or (Test-Path $exe) -or (Test-Path (Join-Path $dir $remove)) -or (Test-Path $arpPath)){
     throw 'Expected independent fixture with no Clip installation'
 }
-foreach($id in 'hub','shell','srez','path'){if(Test-Path (Join-Path $probe "native.$id.path")){throw "Not a standalone runner: $id"}}
+foreach($id in 'hub','shell','srez','path'){if(Test-Path (Join-Path $componentMarkers "native.$id.path")){throw "Not a standalone runner: $id"}}
 $fixture=[Windows.Forms.Form]::new()
 $fixture.Text='Clip synthetic test window'
 $fixture.ShowInTaskbar=$false
