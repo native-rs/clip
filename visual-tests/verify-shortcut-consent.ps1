@@ -121,7 +121,12 @@ if ($Family -eq 'inno') {
 }
 $exe=Join-Path $dir 'Buffer.exe'
 if((Get-FileHash $setup -Algorithm SHA256).Hash -ine $sum){ throw 'Unexpected installer bytes' }
-if((Test-Path $profile) -or (Test-Path $dir)){throw 'Expected fresh test profile'}
+# Native Setup removes its uninstaller asynchronously and may leave an empty
+# install directory. No previous program, owned uninstaller or ARP receipt may remain.
+$arpPath=Join-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' $arp
+if((Test-Path $profile) -or (Test-Path $exe) -or (Test-Path (Join-Path $dir $remove)) -or (Test-Path $arpPath)){
+    throw 'Expected independent fixture with no Clip installation'
+}
 foreach($id in 'hub','shell','srez','path'){if(Test-Path (Join-Path $probe "native.$id.path")){throw "Not a standalone runner: $id"}}
 $fixture=[Windows.Forms.Form]::new()
 $fixture.Text='Clip synthetic test window'
@@ -260,7 +265,8 @@ try {
     Close-Panel
     Exit-Clip
     Run-Setup (Join-Path $dir $remove) $setupArgs
-    if(Test-Path $exe){throw 'Uninstall left the installed program behind'}
+    Await { !(Test-Path (Join-Path $dir $remove)) } 'Owned uninstaller did not clean up'
+    if((Test-Path $exe) -or (Test-Path $arpPath)){throw 'Uninstall left the installed program behind'}
     Focus-Fixture
     [ClipConsentQa]::VDown=0; [ClipConsentQa]::VUp=0
     [ClipConsentQa]::Chord(0x56,@(0x5B))
