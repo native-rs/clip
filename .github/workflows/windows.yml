@@ -181,6 +181,13 @@ jobs:
           path: dist/packages/Clip-Preview-Setup-*-x64.exe
           if-no-files-found: error
 
+      - name: Build exact Bridge sender for installer QA only
+        run: cargo build --locked --release --example verify_windows_binding
+      - uses: actions/upload-artifact@v5
+        with:
+          name: windows-binding-probe
+          path: target/release/examples/verify_windows_binding.exe
+          if-no-files-found: error
       - name: Record both package digests from this build
         run: |
           New-Item checks -Type Directory -Force | Out-Null
@@ -271,8 +278,43 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
 
+  installed-binding:
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [inno, native-preview]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: clip-setup-windows-x64
+          path: dist/
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: dist/packages/
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks/
+      - uses: actions/download-artifact@v6
+        with:
+          name: windows-binding-probe
+          path: verify/
+      - name: Verify live and cold Win+V ownership using the actual installed app
+        env:
+          FAMILY: ${{ matrix.lane }}
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-live-windows-binding.ps1 -Family $env:FAMILY -Probe verify/verify_windows_binding.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   preview:
-    needs: [test, gate, shortcut-consent]
+    needs: [test, gate, shortcut-consent, installed-binding]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
