@@ -37,6 +37,7 @@ const CLASS: *const u16 = w!("Buffer.Clipboard.Panel");
 const DEMO: *const u16 = w!("Buffer.Clipboard.Preview");
 const SREZ_REVISION: u32 = WM_APP + 51;
 const SET_PAUSE: u32 = WM_APP + 52;
+const WINDOWS_BINDING_UI: u32 = WM_APP + 53;
 const OPEN: u32 = WM_APP + 1;
 const SAVED: u32 = WM_APP + 3;
 const EXIT: u32 = WM_APP + 4;
@@ -479,6 +480,10 @@ impl App {
                         && IsChild(self.hwnd, GetForegroundWindow()) == 0 =>
                 {
                     self.hide(false)
+                }
+                WINDOWS_BINDING_UI => {
+                    self.redraw();
+                    self.send_settings();
                 }
                 UI_COMMAND => {
                     while let Some(cmd) = self.ui.as_ref().and_then(|ui| ui.command()) {
@@ -926,8 +931,9 @@ impl App {
                 Some(Binding::Owned)
             }
         };
-        self.redraw();
-        self.send_settings();
+        // A visible history can be expensive to render. Do not put that work
+        // inside the Bridge caller's bounded acknowledgement.
+        unsafe { PostMessageW(self.hwnd, WINDOWS_BINDING_UI, 0, 0) };
         outcome
     }
 
