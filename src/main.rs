@@ -5,9 +5,14 @@
 mod desktop;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod registration;
 
 #[cfg(windows)]
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|s| s == "--native-unregister") {
+        std::process::exit(i32::from(registration::unregister_self().is_err()));
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--native-register")

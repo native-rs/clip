@@ -7,5 +7,6 @@
   "dir": "native\\Clip Preview",
   "arp": "native.Clip.Preview_is1",
   "display": "Clip Preview",
-  "register": ["--native-register"]
+  "register": ["--native-register"],
+  "unregister": ["--native-unregister"]
 }

@@ -45,6 +45,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\Buffer.exe"; Parameters: "--native-register"; Flags: runhidden waituntilterminated
 Filename: "{app}\Buffer.exe"; Description: "Открыть Clip"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+Filename: "{app}\Buffer.exe"; Parameters: "--native-unregister"; Flags: runhidden waituntilterminated; RunOnceId: "native-clip-unregister"
+
 [Messages]
 WelcomeLabel1=Установка Clip
 WelcomeLabel2=Нажми Win+V и выбери запись. Она сразу вернётся в буфер обмена.
