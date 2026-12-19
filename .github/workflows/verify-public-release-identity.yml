@@ -1,0 +1,47 @@
+name: Verify public clip 0.9.8 release identity and installed package receipts
+on:
+  push:
+    branches: [qa/public-clip-0.9.8-release-identity]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require this exact main production workflow to complete
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for n in {1..100}; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/50475085153" > /tmp/exact-release-run.json
+            jq -e --arg sha 'd7bedbca1e9c295ab5231d61ae3f1fed7e1924fb' --argjson repo '1491166842' --argjson run '50475085153' \
+              '.id == $run and .repository.id == $repo and .head_branch == "main" and .head_sha == $sha and .event == "push"' /tmp/exact-release-run.json > /dev/null
+            if jq -e '.status == "completed" and .conclusion == "success"' /tmp/exact-release-run.json >/dev/null; then exit 0; fi
+            sleep 12
+          done
+          echo "Exact normal publication has not succeeded"; exit 1
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50475085153
+          name: binding-evidence-inno-upgrade-current
+          path: receipts/inno
+      - uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50475085153
+          name: binding-evidence-native-preview-upgrade-current
+          path: receipts/native-setup
+      - name: Download official public assets anonymously and compare installed Windows receipts
+        run: python3 qa/verify-public-binding-release.py
+      - uses: actions/upload-artifact@v5
+        with:
+          name: public-binding-evidence-0.9.8
+          path: published-binding-receipt/
+          if-no-files-found: error
