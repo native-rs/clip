@@ -179,7 +179,7 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
         [ClipConsentQa]::Chord(0x0D,@())
         Start-Sleep -Milliseconds 250
     }
-    [ClipConsentQa]::Click($hwnd,36,99)
+    [ClipConsentQa]::Click($hwnd,384,99)
     if($LegacyFormat){
         Await { (Test-Path -LiteralPath $legacy -PathType Leaf) -eq (!$Enabled) } "Legacy Settings did not save off=$(!$Enabled)"
     }else{
