@@ -144,6 +144,7 @@ jobs:
           Copy-Item target/release/rust-clipboard.exe "$stage/Buffer.exe"
           (Get-FileHash "$stage/Buffer.exe" -Algorithm SHA256).Hash | Set-Content "$env:RUNNER_TEMP/clip-preview-engine.sha256"
           Copy-Item gpui-apache.txt "$stage/gpui-apache.txt"
+          Copy-Item assets/Inter-OFL.txt "$stage/Inter-LICENSE.txt"
           $manifest = Get-Content setup.json -Raw | ConvertFrom-Json
           $manifest.version = $version
           $file = "$env:RUNNER_TEMP/setup.json"
