@@ -278,7 +278,7 @@ pub fn preview(payload: &Payload) -> Option<Preview> {
         bmp.extend_from_slice(dib);
         decode_image(&bmp, image::ImageFormat::Bmp)
     })?;
-    let thumb = image.thumbnail(204, 132).to_rgba8();
+    let thumb = image.thumbnail(768, 432).to_rgba8();
     let mut encoded = Vec::new();
     image::codecs::png::PngEncoder::new(&mut encoded)
         .write_image(

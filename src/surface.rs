@@ -80,7 +80,7 @@ fn describe(r: &Value) -> (&'static [u8], String, String) {
             } else {
                 format!("{} КБ", bytes.div_ceil(1024))
             };
-            (glyph!("image"), format!("Изображение · {size}"))
+            (glyph!("image"), size)
         }
         _ if title.starts_with("https://") || title.starts_with("http://") => {
             return (
@@ -89,12 +89,34 @@ fn describe(r: &Value) -> (&'static [u8], String, String) {
                 "Ссылка".to_owned(),
             );
         }
-        _ => (glyph!("document_text"), "Текст".to_owned()),
+        _ => (glyph!("document_text"), String::new()),
     };
     if let Some(subtitle) = r["detail"].as_str() {
         detail = subtitle.to_owned();
     }
     (path, title, detail)
+}
+
+fn file_symbol(name: &str, folder: bool) -> Img {
+    use std::sync::OnceLock;
+    static FOLDER: OnceLock<Arc<Image>> = OnceLock::new();
+    static PDF: OnceLock<Arc<Image>> = OnceLock::new();
+    static SHEET: OnceLock<Arc<Image>> = OnceLock::new();
+    static WORD: OnceLock<Arc<Image>> = OnceLock::new();
+    static OTHER: OnceLock<Arc<Image>> = OnceLock::new();
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
+    let (cache, data) = match kind.as_deref() {
+        _ if folder => (&FOLDER, glyph!("file-folder")),
+        Some("pdf") => (&PDF, glyph!("file-pdf")),
+        Some("xls" | "xlsx" | "csv") => (&SHEET, glyph!("file-sheet")),
+        Some("doc" | "docx") => (&WORD, glyph!("file-word")),
+        _ => (&OTHER, glyph!("file-text")),
+    };
+    img(cache
+        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Svg, data.to_vec())))
+        .clone())
+    .size(px(28.))
+    .flex_shrink_0()
 }
 
 fn focus_ring(theme: native_ui::gpui_kit::NativeTheme) -> Div {
@@ -167,6 +189,30 @@ impl Desktop {
             }))
     }
 
+    // The image filter lays entries out two per line.
+    fn columns(&self) -> usize {
+        if self.data["paint"]["view"] == "image" { 2 } else { 1 }
+    }
+
+    fn top_entry(&self) -> usize {
+        self.scroll.top_item() * self.columns()
+    }
+
+    // A wide picture fills its frame; one smaller than the frame keeps its own size.
+    fn picture(&self, id: u64, frame: f32) -> Option<Img> {
+        let pic = self.previews.get(&id)?.clone();
+        let fills = self.local["dimensions"][id.to_string()]
+            .as_str()
+            .and_then(|size| size.split_once(" × "))
+            .and_then(|(width, height)| Some((width.parse::<f32>().ok()?, height.parse::<f32>().ok()?)))
+            .is_none_or(|(width, height)| width >= frame && height >= 96.);
+        Some(img(pic).size_full().object_fit(if fills {
+            ObjectFit::Cover
+        } else {
+            ObjectFit::ScaleDown
+        }))
+    }
+
     fn load_thumbnails(&mut self, top: usize) {
         let ids: Vec<_> = self.data["paint"]["rows"]
             .as_array()
@@ -209,7 +255,7 @@ impl Desktop {
                     self.scroll.set_offset(point(px(0.), px(0.)));
                 }
                 self.data["paint"] = data;
-                self.load_thumbnails(self.scroll.top_item());
+                self.load_thumbnails(self.top_entry());
             }
             Some("previews") => {
                 for pair in data.as_array().into_iter().flatten() {
@@ -373,8 +419,18 @@ impl Desktop {
             "escape" if !self.search.is_empty() => self.act(json!({"ui":"reset"}), w, cx),
             "escape" => (self.send)(json!({"action":"close"})),
             _ if self.page != "main" => (),
-            "up" | "down" if !modifiers.control => {
-                self.select(n, if key == "up" { -1 } else { 1 });
+            "up" | "down" | "left" | "right"
+                if !modifiers.control && (!in_search || matches!(key, "up" | "down")) =>
+            {
+                let columns = self.columns() as isize;
+                match key {
+                    "up" => self.select(n, -columns),
+                    "down" => self.select(n, columns),
+                    "left" if columns > 1 => self.select(n, -1),
+                    "right" if columns > 1 => self.select(n, 1),
+                    _ => return,
+                }
+                self.scroll.scroll_to_item(self.selected / columns as usize);
                 w.focus(&self.focus, cx);
                 self.load_thumbnails(self.selected.saturating_sub(4));
             }
@@ -403,43 +459,36 @@ impl Desktop {
             .h(px(44.))
             .flex_shrink_0()
             .pr(px(10.))
-            .gap(px(4.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .flex_1()
-                    .h_full()
-                    .pl(px(16.))
-                    // Let the OS provide the original nonclient mouse gesture.
-                    // Toolbar buttons are siblings, outside this caption hitbox.
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(if cfg!(windows) {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::BOLD
-                            })
-                            .truncate()
-                            .child(if prefs {
-                                "Настройки Clip"
-                            } else {
-                                "Буфер обмена"
-                            }),
-                    ),
-            );
+            .gap(px(4.));
         if prefs {
-            head = head.child(self.tool(
+            head = head.pl(px(8.)).child(self.tool(
                 "back",
                 glyph!("arrow_left"),
                 "К истории",
                 json!({"ui":"prefs"}),
                 cx,
             ));
-        } else {
+        }
+        head = head.child(
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .flex_1()
+                .h_full()
+                .pl(px(if prefs { 4. } else { 16. }))
+                // Let the OS provide the original nonclient mouse gesture.
+                // Toolbar buttons are siblings, outside this caption hitbox.
+                .window_control_area(WindowControlArea::Drag)
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(if prefs { "Настройки" } else { "Буфер обмена" }),
+                ),
+        );
+        if !prefs {
             if self.data["settings"]["capture"] == true {
                 head = head.child(self.tool(
                     "capture",
@@ -547,68 +596,112 @@ impl Desktop {
     }
 
     fn settings_page(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut pane = self.panel();
         let settings = &self.data["settings"];
-        for (id, key, label) in [
-            ("win_v", "win_v", "Открывать по Win + V"),
-            ("startup", "startup", "Запуск при входе"),
-            ("pause", "paused", "Пауза записи истории"),
-        ] {
-            let on = settings[key] == true;
-            pane = pane.child(
-                self.item()
-                    .py(px(13.))
-                    .child(div().flex_1().child(label))
-                    .child(
-                        native_ui::gpui_kit::Switch::new(id, on).on_toggle(cx.listener(
-                            move |this, _: &bool, w, cx| {
-                                this.act(json!({"action":"change_setting","setting":id}), w, cx);
-                                cx.notify();
-                            },
-                        )),
+        let section = |name: &'static str| {
+            div()
+                .pt(px(10.))
+                .pb(px(2.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name)
+        };
+        let line = |title: String, note: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .py(px(5.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().line_height(px(18.)).child(title))
+                        .child(self.caption(note).line_height(px(16.))),
+                )
+        };
+        let switch = |id: &'static str, key: &'static str, cx: &mut Context<Self>| {
+            native_ui::gpui_kit::Switch::new(id, settings[key] == true).on_toggle(cx.listener(
+                move |this, _: &bool, w, cx| {
+                    this.act(json!({"action":"change_setting","setting":id}), w, cx);
+                    cx.notify();
+                },
+            ))
+        };
+        let clear = self.local["clear"] == true;
+        let mut pane = self
+            .panel()
+            .pt(px(0.))
+            .px(px(16.))
+            .pb(px(12.))
+            .when(!cfg!(windows), |d| {
+                d.rounded_b(px(f32::from(self.theme.tokens.metrics.window_radius)))
+            })
+            .child(section("Запуск"))
+            .child(
+                line(
+                    "Открывать по Win + V".into(),
+                    "Вместо штатного журнала буфера Windows",
+                )
+                .child(switch("win_v", "win_v", cx)),
+            )
+            .child(
+                line(
+                    "Запускать при входе в Windows".into(),
+                    "Clip работает в фоне и ведёт историю",
+                )
+                .child(switch("startup", "startup", cx)),
+            )
+            .child(section("История"))
+            .child(
+                line(
+                    "Приостановить запись".into(),
+                    "Новые копирования не сохраняются",
+                )
+                .child(switch("pause", "paused", cx)),
+            )
+            .child(
+                line("Очистить историю".into(), "Закреплённые записи останутся").child(
+                    self.button(
+                        "clear",
+                        if clear { "Удалить записи" } else { "Очистить" },
+                        clear,
+                        if clear {
+                            json!({"action":"change_setting","setting":"clear"})
+                        } else {
+                            json!({"ui":"clear"})
+                        },
+                        cx,
                     ),
-            );
-        }
+                ),
+            )
+            .child(section("О приложении"));
         let u = &self.data["update"];
         if let Some(label) = u["label"].as_str() {
+            let hub = label.contains("Hub");
             pane = pane.child(
-                self.item()
-                    .child(self.caption(format!("Clip  {}", u["version"].as_str().unwrap_or(""))))
-                    .child(self.button(
-                        "update",
-                        label.to_string(),
-                        u["ready"] == true,
-                        json!({"action":"update"}),
-                        cx,
-                    )),
+                line(
+                    format!("Clip {} · native.", u["version"].as_str().unwrap_or("")),
+                    if hub { "Обновления устанавливает Hub" } else { "Версия приложения" },
+                )
+                .child(self.button(
+                    "update",
+                    if hub { "Открыть Hub".to_owned() } else { label.to_owned() },
+                    u["ready"] == true,
+                    json!({"action":"update"}),
+                    cx,
+                )),
             )
         }
-        let clear = self.local["clear"] == true;
-        pane = pane
-            .child(self.item().child(self.button(
-                "clear",
-                if clear {
-                    "Удалить все незакреплённые?"
-                } else {
-                    "Очистить историю"
-                },
-                clear,
-                if clear {
-                    json!({"action":"change_setting","setting":"clear"})
-                } else {
-                    json!({"ui":"clear"})
-                },
-                cx,
-            )))
-            .child(self.item().child(self.button(
-                "exit",
-                "Выйти из Clip",
-                false,
-                json!({"action":"change_setting","setting":"exit"}),
-                cx,
-            )));
-
-        pane
+        pane.child(
+            line("Выйти из Clip".into(), "Пока Clip закрыт, история не ведётся").child(
+                self.button(
+                    "exit",
+                    "Выйти",
+                    false,
+                    json!({"action":"change_setting","setting":"exit"}),
+                    cx,
+                ),
+            ),
+        )
     }
 
     fn search_field(&self, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -691,7 +784,7 @@ impl Desktop {
             .unwrap_or_default();
         let mut pane =
             self.panel().pt(px(4.)).pb(px(8.)).px(px(8.)).on_scroll(
-                cx.listener(|this, _, _, _| this.load_thumbnails(this.scroll.top_item())),
+                cx.listener(|this, _, _, _| this.load_thumbnails(this.top_entry())),
             );
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         if rows.is_empty() {
@@ -738,54 +831,110 @@ impl Desktop {
                     }),
             );
         }
+        let rule = c.rule;
+        let frame = move |height: f32, picture: Option<Img>| {
+            div()
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(gpui_rgb(rule))
+                .bg(gpui_rgb(c.canvas))
+                .child(match picture {
+                    Some(picture) => picture.into_any_element(),
+                    None => icon(glyph!("image"), 20., c.muted).into_any_element(),
+                })
+        };
+        if self.columns() == 2 {
+            let width = (f32::from(self.scroll.bounds().size.width) - 32.) / 2.;
+            for (line, pair) in rows.chunks(2).enumerate() {
+                let mut cells = div().flex().gap(px(4.)).flex_shrink_0();
+                for (n, r) in pair.iter().enumerate() {
+                    let id = r["id"].as_u64().unwrap_or_default();
+                    let size = self.local["dimensions"][id.to_string()]
+                        .as_str()
+                        .map_or_else(|| describe(r).2, str::to_owned);
+                    let when = age(r["time"].as_u64().unwrap_or_default());
+                    cells = cells.child(
+                        self.row(
+                            format!("entry-{id}"),
+                            self.selected == line * 2 + n,
+                            json!({"action":Self::entry_action(r),"id":id}),
+                            cx,
+                        )
+                        .flex_col()
+                        .items_stretch()
+                        .flex_1()
+                        .flex_basis(px(0.))
+                        .min_w_0()
+                        .p(px(4.))
+                        .gap(px(4.))
+                        .rounded(px(8.))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, w, cx| {
+                                this.act(json!({"ui":"menu","id":id}), w, cx)
+                            }),
+                        )
+                        .child(frame(96., self.picture(id, width)))
+                        .child(self.caption(format!("{size} · {when}")).px(px(2.))),
+                    );
+                }
+                if pair.len() == 1 {
+                    cells = cells.child(div().flex_1().flex_basis(px(0.)));
+                }
+                pane = pane.child(cells);
+            }
+            return pane;
+        }
+        let width = f32::from(self.scroll.bounds().size.width) - 36.;
         for (i, r) in rows.iter().enumerate() {
             let id = r["id"].as_u64().unwrap_or_default();
             let pinned = r["pinned"] == true;
+            let chosen = self.selected == i;
             let (path, title, mut detail) = describe(r);
             let is_image = r["kind"] == "image";
+            let is_file = r["kind"] == "file";
             if is_image {
                 if let Some(size) = self.local["dimensions"][id.to_string()].as_str() {
                     detail = size.to_owned();
                 }
+                if r["detail"].is_null() {
+                    detail = format!("Изображение · {detail}");
+                }
+            } else if detail.is_empty() && pinned {
+                detail = "Важное".to_owned();
             }
-            let (width, height) = if is_image { (52., 44.) } else { (38., 36.) };
-            let mut preview = div()
-                .w(px(width))
-                .h(px(height))
-                .flex_shrink_0()
-                .flex()
-                .justify_center()
-                .items_center()
-                .rounded(px(5.))
-                .overflow_hidden()
-                .bg(gpui_rgb(c.canvas));
-            if let Some(pic) = self.previews.get(&id) {
-                preview = preview.child(
-                    img(pic.clone())
-                        .size_full()
-                        .rounded(px(5.))
-                        .object_fit(ObjectFit::Cover),
-                );
+            let when = age(r["time"].as_u64().unwrap_or_default());
+            let detail = if detail.is_empty() {
+                when
             } else {
-                preview = preview.child(icon(path, 20., c.ink));
-            }
+                format!("{detail} · {when}")
+            };
             let hint = if pinned {
                 "Открепить"
             } else {
                 "Закрепить"
             };
             let theme = self.theme;
+            let group = SharedString::from(format!("entry-{id}"));
+            // The pin stays out of the way until its entry is chosen, hovered or pinned.
             let pin = div()
                 .id(SharedString::from(format!("pin-{id}")))
-                .size(px(28.))
+                .size(px(24.))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .when(pinned, |d| d.bg(gpui_rgb(c.canvas)))
-                .hover(move |d| d.bg(gpui_rgb(if pinned { c.pressed } else { c.hover })))
+                .when(!pinned && !chosen, |d| {
+                    d.opacity(0.).group_hover(group.clone(), |d| d.opacity(1.))
+                })
+                .hover(move |d| d.bg(gpui_rgb(c.pressed)))
                 .tooltip(move |_, cx| cx.new(|_| Hint(hint, theme)).into())
                 .child(icon(
                     glyph!("pin"),
@@ -799,39 +948,81 @@ impl Desktop {
                 }));
             let row = self
                 .row(
-                    format!("entry-{id}"),
-                    self.selected == i,
+                    group.clone(),
+                    chosen,
                     json!({"action":Self::entry_action(r),"id":id}),
                     cx,
                 )
-                .h(px(54.))
+                .group(group)
                 .flex_shrink_0()
-                .pl(px(8.))
-                .pr(px(6.))
-                .py(px(0.))
-                .gap(px(10.))
+                .pl(px(12.))
+                .pr(px(8.))
+                .gap(px(12.))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, _, w, cx| {
                         this.act(json!({"ui":"menu","id":id}), w, cx)
                     }),
-                )
-                .child(preview)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(div().truncate().line_height(px(18.)).child(title))
-                        .child(self.caption(detail).line_height(px(17.))),
-                )
-                .child(
-                    self.caption(age(r["time"].as_u64().unwrap_or_default()))
-                        .flex_shrink_0(),
-                )
-                .child(pin);
+                );
+            let row = if is_image {
+                row.flex_col()
+                    .items_stretch()
+                    .gap(px(4.))
+                    .pb(px(4.))
+                    .child(frame(104., self.picture(id, width)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(24.))
+                            .child(self.caption(detail).flex_1())
+                            .child(pin),
+                    )
+            } else {
+                let plain = path == glyph!("document_text");
+                row.when(plain, |d| d.items_start())
+                    .when(is_file, |d| {
+                        d.child(
+                            div()
+                                .size(px(36.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(file_symbol(&title, r["folder"] == true)),
+                        )
+                    })
+                    .when(!is_file && !plain, |d| {
+                        d.child(
+                            div()
+                                .size(px(36.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .bg(gpui_rgb(c.canvas))
+                                .child(icon(path, 18., c.muted)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .line_height(px(18.))
+                                    .line_clamp(if plain { 2 } else { 1 })
+                                    .text_ellipsis()
+                                    .child(title),
+                            )
+                            .child(self.caption(detail).line_height(px(16.))),
+                    )
+                    .child(pin)
+            };
             pane = pane.child(row);
         }
         pane
@@ -871,12 +1062,6 @@ impl Desktop {
             .border_color(gpui_rgb(c.rule))
             .text_size(px(12.))
             .text_color(gpui_rgb(c.muted));
-        if self.page == "settings" {
-            return foot
-                .child(div().flex_1().truncate().child(status.to_owned()))
-                .child(key("Esc"))
-                .child("Назад");
-        }
         if !status.is_empty() {
             return foot.child(div().min_w_0().truncate().child(status.to_owned()));
         }
@@ -931,7 +1116,15 @@ impl Desktop {
         // On Windows a single client-sized HWND region rounds the opaque
         // themed surface (including the footer). On offscreen/non-Windows
         // targets retain the separate rounded paints on a transparent root.
+        // Settings keep the footer only for a message about a failed change.
+        let footer = self.page != "settings"
+            || self.data["paint"]["status"]
+                .as_str()
+                .is_some_and(|status| !status.is_empty());
         let mut body = div()
+            .when(!cfg!(windows) && !footer, |d| {
+                d.rounded_b(px(f32::from(self.theme.tokens.metrics.window_radius)))
+            })
             .flex()
             .flex_col()
             .min_h_0()
@@ -994,7 +1187,9 @@ impl Desktop {
         }
         shell
             .child(body)
-            .child(self.footer(f32::from(w.viewport_size().width) < 380.))
+            .when(footer, |d| {
+                d.child(self.footer(f32::from(w.viewport_size().width) < 380.))
+            })
             .when(self.local["more"] == true && self.page == "main", |d| {
                 d.child(self.more_menu(w, cx))
             })
