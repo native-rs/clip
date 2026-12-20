@@ -6,14 +6,14 @@ description = "Clip — локальная история буфера обме�
 repository = "https://github.com/native-rs/clip"
 
 [dependencies]
-native-contracts = { path = "vendor/native-contracts" }
+native-contracts = { git = "https://github.com/native-rs/sdk", rev = "0ba94c5078e3131b650c033aa9d762d8e1e13471" }
 bincode = "1.3"
 serde = { version = "1", features = ["derive", "rc"] }
 
 [target.'cfg(windows)'.dependencies]
 native-bridge = { git = "https://github.com/native-rs/bridge", rev = "9e259f8dda250699f5ff937f9549b802e9d83e2e" }
 native-integration-contracts = { package = "native-contracts", git = "https://github.com/native-rs/sdk", rev = "20a032efec294e3efb025d9d46b6d5470c52b8b6" }
-native-ui = {path="vendor/native-ui",features=["gpui"]}
+native-ui = {git="https://github.com/native-rs/sdk",rev="0ba94c5078e3131b650c033aa9d762d8e1e13471",features=["gpui"]}
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 async-channel = "2"

@@ -2829,6 +2829,7 @@ dependencies = [
 [[package]]
 name = "native-contracts"
 version = "0.1.0"
+source = "git+https://github.com/native-rs/sdk?rev=0ba94c5078e3131b650c033aa9d762d8e1e13471#0ba94c5078e3131b650c033aa9d762d8e1e13471"
 dependencies = [
  "serde",
  "serde_json",
@@ -2874,10 +2875,12 @@ dependencies = [
 
 [[package]]
 name = "native-ui"
-version = "0.1.0"
+version = "1.0.0"
+source = "git+https://github.com/native-rs/sdk?rev=0ba94c5078e3131b650c033aa9d762d8e1e13471#0ba94c5078e3131b650c033aa9d762d8e1e13471"
 dependencies = [
  "gpui",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4055,7 +4058,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "native-bridge",
- "native-contracts 0.1.0",
+ "native-contracts 0.1.0 (git+https://github.com/native-rs/sdk?rev=0ba94c5078e3131b650c033aa9d762d8e1e13471)",
  "native-contracts 0.1.0 (git+https://github.com/native-rs/sdk?rev=20a032efec294e3efb025d9d46b6d5470c52b8b6)",
  "native-ui",
  "raw-window-handle",

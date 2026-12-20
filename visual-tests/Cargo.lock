@@ -2984,10 +2984,12 @@ dependencies = [
 
 [[package]]
 name = "native-ui"
-version = "0.1.0"
+version = "1.0.0"
+source = "git+https://github.com/native-rs/sdk?rev=0ba94c5078e3131b650c033aa9d762d8e1e13471#0ba94c5078e3131b650c033aa9d762d8e1e13471"
 dependencies = [
  "gpui",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

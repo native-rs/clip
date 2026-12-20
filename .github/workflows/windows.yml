@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  NATIVE_SETUP_REV: e35bcb816ac96abe8dcdbe488a73974c11974236
+  NATIVE_SETUP_REV: 0ba94c5078e3131b650c033aa9d762d8e1e13471
 jobs:
   test:
     runs-on: windows-latest
@@ -143,7 +143,7 @@ jobs:
           $stage = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/preview-files"
           Copy-Item target/release/rust-clipboard.exe "$stage/Buffer.exe"
           (Get-FileHash "$stage/Buffer.exe" -Algorithm SHA256).Hash | Set-Content "$env:RUNNER_TEMP/clip-preview-engine.sha256"
-          Copy-Item vendor/native-desktop/LICENSE "$stage/gpui-apache.txt"
+          Copy-Item gpui-apache.txt "$stage/gpui-apache.txt"
           $manifest = Get-Content setup.json -Raw | ConvertFrom-Json
           $manifest.version = $version
           $file = "$env:RUNNER_TEMP/setup.json"

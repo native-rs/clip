@@ -6,9 +6,7 @@ mod paste;
 mod store;
 mod thumbs;
 mod update;
-// native-rs/bridge @ bf3383b65124828ca213c6b1b1e4d79484c463a4, src/work_area.rs
-#[path = "../../vendor/native-bridge/work_area.rs"]
-mod work_area;
+use native_bridge::work_area;
 
 use rust_clipboard::{Entry, Format, History, Kind, Payload};
 use serde::Serialize;

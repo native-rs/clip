@@ -560,14 +560,12 @@ impl Desktop {
                     .py(px(13.))
                     .child(div().flex_1().child(label))
                     .child(
-                        self.theme
-                            .toggle_switch(on, Default::default())
-                            .id(id)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, w, cx| {
+                        native_ui::gpui_kit::Switch::new(id, on).on_toggle(cx.listener(
+                            move |this, _: &bool, w, cx| {
                                 this.act(json!({"action":"change_setting","setting":id}), w, cx);
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     ),
             );
         }

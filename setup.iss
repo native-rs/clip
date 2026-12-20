@@ -24,7 +24,7 @@ SolidCompression=yes
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Files]
-Source: "vendor\native-desktop\LICENSE"; DestDir: "{app}"; DestName: "gpui-apache.txt"; Flags: ignoreversion
+Source: "gpui-apache.txt"; DestDir: "{app}"; DestName: "gpui-apache.txt"; Flags: ignoreversion
 Source: "target\release\rust-clipboard.exe"; DestDir: "{app}"; DestName: "Buffer.exe"; Flags: ignoreversion
 Source: "assets\buffer.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\Inter-OFL.txt"; DestDir: "{app}"; DestName: "Inter-LICENSE.txt"; Flags: ignoreversion
