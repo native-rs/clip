@@ -444,7 +444,7 @@ impl Desktop {
                     "left" if columns > 1 && self.selected > 0 => self.select(n, -1),
                     "right" if columns > 1 && self.selected + 1 < n => self.select(n, 1),
                     // From search the arrows still enter the grid, where Left and Right work.
-                    _ if in_search => (),
+                    _ if in_search && n > 0 => (),
                     _ => return,
                 }
                 self.scroll.scroll_to_item(self.selected / columns as usize);
