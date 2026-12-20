@@ -199,13 +199,13 @@ impl Desktop {
     }
 
     // A wide picture fills its frame; one smaller than the frame keeps its own size.
-    fn picture(&self, id: u64, frame: f32) -> Option<Img> {
+    fn picture(&self, id: u64, frame: Size<f32>) -> Option<Img> {
         let pic = self.previews.get(&id)?.clone();
         let fills = self.local["dimensions"][id.to_string()]
             .as_str()
             .and_then(|size| size.split_once(" × "))
             .and_then(|(width, height)| Some((width.parse::<f32>().ok()?, height.parse::<f32>().ok()?)))
-            .is_none_or(|(width, height)| width >= frame && height >= 96.);
+            .is_none_or(|(width, height)| width >= frame.width && height >= frame.height);
         Some(img(pic).size_full().object_fit(if fills {
             ObjectFit::Cover
         } else {
@@ -213,7 +213,7 @@ impl Desktop {
         }))
     }
 
-    fn load_thumbnails(&mut self, top: usize) {
+    fn load_thumbnails(&mut self, top: usize, cx: &mut App) {
         let ids: Vec<_> = self.data["paint"]["rows"]
             .as_array()
             .into_iter()
@@ -223,7 +223,14 @@ impl Desktop {
             .filter(|r| r["kind"] == "image")
             .filter_map(|r| r["id"].as_u64())
             .collect();
-        self.previews.retain(|id, _| ids.contains(id));
+        // GPUI keeps a decoded copy of every picture it has drawn until told to drop it.
+        self.previews.retain(|id, picture| {
+            let keep = ids.contains(id);
+            if !keep {
+                picture.clone().remove_asset(cx);
+            }
+            keep
+        });
         if let Some(sizes) = self.local["dimensions"].as_object_mut() {
             sizes.retain(|key, _| key.parse::<u64>().is_ok_and(|id| ids.contains(&id)));
         }
@@ -239,7 +246,9 @@ impl Desktop {
             Some("hidden") => {
                 self.data = json!({});
                 self.local = json!({});
-                self.previews.clear();
+                for picture in std::mem::take(&mut self.previews).into_values() {
+                    picture.remove_asset(cx);
+                }
                 self.page = "main".into();
                 self.reset(w, cx);
             }
@@ -255,7 +264,7 @@ impl Desktop {
                     self.scroll.set_offset(point(px(0.), px(0.)));
                 }
                 self.data["paint"] = data;
-                self.load_thumbnails(self.top_entry());
+                self.load_thumbnails(self.top_entry(), cx);
             }
             Some("previews") => {
                 for pair in data.as_array().into_iter().flatten() {
@@ -278,8 +287,10 @@ impl Desktop {
                                 self.local["dimensions"][id.to_string()] =
                                     json!(format!("{width} × {height}"));
                             }
-                            self.previews
-                                .insert(id, Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                            let picture = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+                            if let Some(old) = self.previews.insert(id, picture) {
+                                old.remove_asset(cx);
+                            }
                         }
                     }
                 }
@@ -424,15 +435,19 @@ impl Desktop {
             {
                 let columns = self.columns() as isize;
                 match key {
-                    "up" => self.select(n, -columns),
-                    "down" => self.select(n, columns),
-                    "left" if columns > 1 => self.select(n, -1),
-                    "right" if columns > 1 => self.select(n, 1),
+                    "up" | "down" if columns == 1 => self.select(n, if key == "up" { -1 } else { 1 }),
+                    // In the grid a column ends at its last picture; the short last line is reached from either column.
+                    "up" if self.selected >= 2 => self.select(n, -2),
+                    "down" if self.selected / 2 < n.saturating_sub(1) / 2 => {
+                        self.select(n, (n - 1 - self.selected).min(2) as isize)
+                    }
+                    "left" if columns > 1 && self.selected > 0 => self.select(n, -1),
+                    "right" if columns > 1 && self.selected + 1 < n => self.select(n, 1),
                     _ => return,
                 }
                 self.scroll.scroll_to_item(self.selected / columns as usize);
                 w.focus(&self.focus, cx);
-                self.load_thumbnails(self.selected.saturating_sub(4));
+                self.load_thumbnails(self.selected.saturating_sub(4), cx);
             }
             "enter" if !in_search => self.act(json!({"ui":"enter"}), w, cx),
             "delete" if !in_search && !modifiers.control && !modifiers.shift && !modifiers.alt => {
@@ -784,7 +799,7 @@ impl Desktop {
             .unwrap_or_default();
         let mut pane =
             self.panel().pt(px(4.)).pb(px(8.)).px(px(8.)).on_scroll(
-                cx.listener(|this, _, _, _| this.load_thumbnails(this.top_entry())),
+                cx.listener(|this, _, _, cx| this.load_thumbnails(this.top_entry(), cx)),
             );
         self.selected = self.selected.min(rows.len().saturating_sub(1));
         if rows.is_empty() {
@@ -879,7 +894,7 @@ impl Desktop {
                                 this.act(json!({"ui":"menu","id":id}), w, cx)
                             }),
                         )
-                        .child(frame(96., self.picture(id, width)))
+                        .child(frame(96., self.picture(id, gpui::size(width, 96.))))
                         .child(self.caption(format!("{size} · {when}")).px(px(2.))),
                     );
                 }
@@ -969,7 +984,7 @@ impl Desktop {
                     .items_stretch()
                     .gap(px(4.))
                     .pb(px(4.))
-                    .child(frame(104., self.picture(id, width)))
+                    .child(frame(104., self.picture(id, size(width, 104.))))
                     .child(
                         div()
                             .flex()
