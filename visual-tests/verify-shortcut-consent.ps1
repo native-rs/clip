@@ -74,6 +74,8 @@ public static class ClipConsentQa {
         double scale=GetDpiForWindow(hwnd)/96.0; if(scale==0) throw new Win32Exception();
         var pt=new Point{x=rect.r-(int)Math.Round(scale*xFromRight),y=(int)Math.Round(scale*y)};
         if(!ClientToScreen(hwnd,ref pt) || !SetCursorPos(pt.x,pt.y)) throw new Win32Exception();
+        // In Settings the pointer starts over the caption; let the window see it enter the client area first.
+        System.Threading.Thread.Sleep(120);
         Emit(new Input[]{new Input{kind=0,device=new Device{mouse=new Mouse{flags=2}}},new Input{kind=0,device=new Device{mouse=new Mouse{flags=4}}}});
     }
 }
