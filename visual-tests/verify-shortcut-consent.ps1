@@ -174,9 +174,10 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
         Start-Sleep -Milliseconds 250
         [ClipConsentQa]::Chord(0x23,@()) # End selects Preferences in the actual menu
         [ClipConsentQa]::Chord(0x0D,@())
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 500
     }
-    [ClipConsentQa]::Click($hwnd,384,99)
+    # Public predecessors keep their own Settings layout.
+    if($LegacyFormat){[ClipConsentQa]::Click($hwnd,35,69)}else{[ClipConsentQa]::Click($hwnd,36,99)}
     if($LegacyFormat){
         Await { (Test-Path -LiteralPath $legacy -PathType Leaf) -eq (!$Enabled) } "Legacy Settings did not save off=$(!$Enabled)"
     }else{

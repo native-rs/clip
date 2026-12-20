@@ -349,6 +349,18 @@ fn main() {
                 vec![json!({"action":"change_setting","setting":"pause"})]
             );
             cx.update(|cx| assert_eq!(panel.read(cx).local["more"], false));
+            cx.update_window(handle, |_, w, cx| {
+                panel.update(cx, |this, cx| this.act(json!({"ui":"prefs"}), w, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+            commands.try_iter().count();
+            // The Windows consent checks click the Win + V switch at this point.
+            click(&mut cx, handle, 384., 99.);
+            assert_eq!(
+                commands.try_iter().collect::<Vec<_>>(),
+                vec![json!({"action":"change_setting","setting":"win_v"})]
+            );
         }
     }
 }
