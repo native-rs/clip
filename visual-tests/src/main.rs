@@ -1,6 +1,6 @@
 //! Offscreen GPUI smoke check of the actual Clip surface on Linux.
 //! No Windows hooks, clipboard, disk-backed history, or OS capture. Use isolated demo data.
-#[path = "../../vendor/native-desktop/mod.rs"]
+#[path = "../../src/desktop.rs"]
 mod desktop;
 #[path = "../../src/surface.rs"]
 mod surface;
@@ -214,7 +214,7 @@ fn main() {
     let thumb = fixture();
     let mut panel = None;
     let win = cx.open_window(size(px(WIDTH + PAD * 2.), px(HEIGHT + PAD * 2.)), |w, cx| {
-        desktop::input::bind_keys(cx);
+        native_ui::gpui_kit::init(Default::default(), cx);
         let view = cx.new(|cx| {
             let mut view = desktop::Desktop::new(
                 "Поиск по истории",

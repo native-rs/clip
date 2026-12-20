@@ -1,7 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
-#[path = "../vendor/native-desktop/mod.rs"]
 mod desktop;
 #[cfg(windows)]
 mod win;
