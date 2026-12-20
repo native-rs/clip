@@ -356,7 +356,7 @@ fn main() {
             cx.run_until_parked();
             commands.try_iter().count();
             // The Windows consent checks click the Win + V switch at this point.
-            click(&mut cx, handle, 384., 99.);
+            click(&mut cx, handle, 384., 93.);
             assert_eq!(
                 commands.try_iter().collect::<Vec<_>>(),
                 vec![json!({"action":"change_setting","setting":"win_v"})]

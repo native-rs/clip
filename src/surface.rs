@@ -616,7 +616,7 @@ impl Desktop {
         let settings = &self.data["settings"];
         let section = |name: &'static str| {
             div()
-                .pt(px(10.))
+                .pt(px(6.))
                 .pb(px(2.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name)
@@ -626,7 +626,7 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .py(px(5.))
+                .py(px(4.))
                 .child(
                     div()
                         .flex_1()
