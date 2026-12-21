@@ -187,6 +187,7 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
             Await { (Test-Path -LiteralPath $choice -PathType Container) -eq $Enabled } "Settings did not persist opt-in=$Enabled"
         } finally {
             # Keep the real Settings page: on failure it tells a missed switch from a rejected change.
+            Start-Sleep -Milliseconds 400 # the switch repaints after the choice is stored
             Add-Type -AssemblyName System.Drawing
             $screen=[Windows.Forms.Screen]::PrimaryScreen.Bounds
             $shot=New-Object Drawing.Bitmap $screen.Width,$screen.Height
