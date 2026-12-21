@@ -290,10 +290,10 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - uses: actions/upload-artifact@v5
-        if: failure()
+        if: always()
         with:
-          name: settings-failure-consent-${{ matrix.lane }}
-          path: settings-failure/
+          name: settings-page-${{ matrix.lane }}
+          path: settings-page/
 
   installed-binding:
     needs: test

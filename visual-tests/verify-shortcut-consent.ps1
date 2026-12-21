@@ -185,17 +185,16 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
     }else{
         try {
             Await { (Test-Path -LiteralPath $choice -PathType Container) -eq $Enabled } "Settings did not persist opt-in=$Enabled"
-        } catch {
-            # Keep what was on screen, so a missed switch can be told from a rejected change.
+        } finally {
+            # Keep the real Settings page: on failure it tells a missed switch from a rejected change.
             Add-Type -AssemblyName System.Drawing
             $screen=[Windows.Forms.Screen]::PrimaryScreen.Bounds
             $shot=New-Object Drawing.Bitmap $screen.Width,$screen.Height
             $paint=[Drawing.Graphics]::FromImage($shot)
             $paint.CopyFromScreen(0,0,0,0,$shot.Size)
-            $null=New-Item -ItemType Directory -Force settings-failure
-            $shot.Save((Join-Path (Resolve-Path settings-failure) "$Family-$Scenario.png"))
+            $null=New-Item -ItemType Directory -Force settings-page
+            $shot.Save((Join-Path (Resolve-Path settings-page) "$Family-$Scenario-$Enabled.png"))
             $paint.Dispose(); $shot.Dispose()
-            throw
         }
     }
 }
