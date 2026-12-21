@@ -74,6 +74,8 @@ public static class ClipConsentQa {
         double scale=GetDpiForWindow(hwnd)/96.0; if(scale==0) throw new Win32Exception();
         var pt=new Point{x=rect.r-(int)Math.Round(scale*xFromRight),y=(int)Math.Round(scale*y)};
         if(!ClientToScreen(hwnd,ref pt) || !SetCursorPos(pt.x,pt.y)) throw new Win32Exception();
+        // In Settings the pointer starts over the caption; let the window see it enter the client area first.
+        System.Threading.Thread.Sleep(120);
         Emit(new Input[]{new Input{kind=0,device=new Device{mouse=new Mouse{flags=2}}},new Input{kind=0,device=new Device{mouse=new Mouse{flags=4}}}});
     }
 }
@@ -174,13 +176,27 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
         Start-Sleep -Milliseconds 250
         [ClipConsentQa]::Chord(0x23,@()) # End selects Preferences in the actual menu
         [ClipConsentQa]::Chord(0x0D,@())
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 500
     }
-    [ClipConsentQa]::Click($hwnd,35,69)
+    # Public predecessors keep their own Settings layout.
+    if($LegacyFormat){[ClipConsentQa]::Click($hwnd,35,69)}else{[ClipConsentQa]::Click($hwnd,36,93)}
     if($LegacyFormat){
         Await { (Test-Path -LiteralPath $legacy -PathType Leaf) -eq (!$Enabled) } "Legacy Settings did not save off=$(!$Enabled)"
     }else{
-        Await { (Test-Path -LiteralPath $choice -PathType Container) -eq $Enabled } "Settings did not persist opt-in=$Enabled"
+        try {
+            Await { (Test-Path -LiteralPath $choice -PathType Container) -eq $Enabled } "Settings did not persist opt-in=$Enabled"
+        } finally {
+            # Keep the real Settings page: on failure it tells a missed switch from a rejected change.
+            Start-Sleep -Milliseconds 400 # the switch repaints after the choice is stored
+            Add-Type -AssemblyName System.Drawing
+            $screen=[Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $shot=New-Object Drawing.Bitmap $screen.Width,$screen.Height
+            $paint=[Drawing.Graphics]::FromImage($shot)
+            $paint.CopyFromScreen(0,0,0,0,$shot.Size)
+            $null=New-Item -ItemType Directory -Force settings-page
+            $shot.Save((Join-Path (Resolve-Path settings-page) "$Family-$Scenario-$Enabled.png"))
+            $paint.Dispose(); $shot.Dispose()
+        }
     }
 }
 try {

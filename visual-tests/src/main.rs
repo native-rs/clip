@@ -204,14 +204,20 @@ fn main() {
     let rows = json!([
         {"id":1,"kind":"image","title":"Алтай · рассвет","detail":"Срез · 1440 × 900","time":now,"paste":true},
         {"id":2,"kind":"text","title":"https://github.com/native-rs/design","time":now-120,"pinned":true},
-        {"id":3,"kind":"text","title":"Встречаемся у входа в 10:30","time":now-480},
+        {"id":3,"kind":"text","title":"Встречаемся у входа в 10:30, пункт выдачи на Лесной, 14. Код получения 4471","time":now-480},
         {"id":4,"kind":"file","folder":true,"title":"Фотографии с Алтая","detail":"Папка · 128 файлов","time":now-900,"pinned":true},
         {"id":5,"kind":"file","title":"Маршрут.pdf","detail":"Файл · 2,4 МБ","time":now-1260},
         {"id":6,"kind":"text","title":"Координаты стоянки у озера","time":now-3600}
     ]);
     let important = json!([rows[1], rows[3]]);
+    let images = json!([
+        rows[0],
+        {"id":7,"kind":"image","title":"","bytes":482_000,"time":now-3600},
+        {"id":8,"kind":"image","title":"","bytes":96_000,"time":now-90000}
+    ]);
     let results = json!([rows[0], rows[3]]);
     let thumb = fixture();
+    let again = thumb.clone();
     let mut panel = None;
     let win = cx.open_window(size(px(WIDTH + PAD * 2.), px(HEIGHT + PAD * 2.)), |w, cx| {
         native_ui::gpui_kit::init(Default::default(), cx);
@@ -223,7 +229,7 @@ fn main() {
                 cx,
             );
             view.receive(json!({"method":"settings","data":{"capture":true,"win_v":true}}), w, cx);
-            view.receive(json!({"method":"update","data":{"version":"0.9.4","label":"Проверить обновления"}}), w, cx);
+            view.receive(json!({"method":"update","data":{"version":"0.9.8","label":"Обновления Preview в Hub"}}), w, cx);
             view.receive(json!({"method":"paint","data":{"rows":rows,"open":true,"reset":true,"view":"all"}}), w, cx);
             view.receive(json!({"method":"previews","data":[[1,thumb]]}), w, cx);
             view
@@ -235,7 +241,7 @@ fn main() {
     let handle = win.into();
     cx.simulate_window_scale_factor_change(handle, 2.);
     for state in [
-        "light", "dark", "menu", "settings", "paused", "search", "pinned", "empty",
+        "light", "dark", "menu", "settings", "paused", "search", "pinned", "images", "empty",
     ] {
         cx.update_window(handle, |_, w, cx| panel.update(cx, |this, cx| {
             match state {
@@ -256,6 +262,10 @@ fn main() {
                 "pinned"=>{
                     this.act(json!({"ui":"reset"}),w,cx);
                     this.receive(json!({"method":"paint","data":{"rows":important,"reset":true,"view":"pinned"}}),w,cx);
+                }
+                "images" => {
+                    this.receive(json!({"method":"paint","data":{"rows":images,"reset":true,"view":"image"}}),w,cx);
+                    this.receive(json!({"method":"previews","data":[[1,&again],[7,&again,1920,1080]]}),w,cx);
                 }
                 _ => {
                     this.receive(
@@ -317,7 +327,7 @@ fn main() {
                 ]
             );
             click(&mut cx, handle, 212., 151.);
-            click(&mut cx, handle, 392., 151.);
+            click(&mut cx, handle, 391., 252.);
             click(&mut cx, handle, 89., 100.);
             click(&mut cx, handle, 322., 22.);
             click(&mut cx, handle, 394., 22.);
@@ -339,6 +349,18 @@ fn main() {
                 vec![json!({"action":"change_setting","setting":"pause"})]
             );
             cx.update(|cx| assert_eq!(panel.read(cx).local["more"], false));
+            cx.update_window(handle, |_, w, cx| {
+                panel.update(cx, |this, cx| this.act(json!({"ui":"prefs"}), w, cx));
+            })
+            .unwrap();
+            cx.run_until_parked();
+            commands.try_iter().count();
+            // The Windows consent checks click the Win + V switch at this point.
+            click(&mut cx, handle, 384., 93.);
+            assert_eq!(
+                commands.try_iter().collect::<Vec<_>>(),
+                vec![json!({"action":"change_setting","setting":"win_v"})]
+            );
         }
     }
 }

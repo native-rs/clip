@@ -278,7 +278,17 @@ pub fn preview(payload: &Payload) -> Option<Preview> {
         bmp.extend_from_slice(dib);
         decode_image(&bmp, image::ImageFormat::Bmp)
     })?;
-    let thumb = image.thumbnail(204, 132).to_rgba8();
+    // Never enlarge: shrink until one side fits the preview frame, then keep the middle.
+    let (width, height) = (image.width(), image.height());
+    let scale = (768. / width as f32).max(432. / height as f32).min(1.);
+    let small = image.thumbnail_exact(
+        ((width as f32 * scale).round() as u32).max(1),
+        ((height as f32 * scale).round() as u32).max(1),
+    );
+    let (wide, tall) = (small.width().min(768), small.height().min(432));
+    let thumb = small
+        .crop_imm((small.width() - wide) / 2, (small.height() - tall) / 2, wide, tall)
+        .to_rgba8();
     let mut encoded = Vec::new();
     image::codecs::png::PngEncoder::new(&mut encoded)
         .write_image(

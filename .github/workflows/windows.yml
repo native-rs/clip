@@ -289,6 +289,11 @@ jobs:
             pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-shortcut-consent.ps1 -Family $env:FAMILY -Scenario $scenario
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: settings-page-${{ matrix.lane }}
+          path: settings-page/
 
   installed-binding:
     needs: test
@@ -331,6 +336,11 @@ jobs:
         run: |
           pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-live-windows-binding.ps1 -Family $env:FAMILY -Probe verify/verify_windows_binding.exe -Scenario $env:CASE
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v5
+        if: failure()
+        with:
+          name: settings-failure-binding-${{ matrix.lane }}-${{ matrix.scenario }}
+          path: settings-failure/
       - uses: actions/upload-artifact@v5
         with:
           name: binding-evidence-${{ matrix.lane }}-${{ matrix.scenario }}

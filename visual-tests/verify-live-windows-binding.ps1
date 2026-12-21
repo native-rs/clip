@@ -77,6 +77,8 @@ public static class ClipConsentQa {
         double scale=GetDpiForWindow(hwnd)/96.0; if(scale==0) throw new Win32Exception();
         var pt=new Point{x=rect.r-(int)Math.Round(scale*xFromRight),y=(int)Math.Round(scale*y)};
         if(!ClientToScreen(hwnd,ref pt) || !SetCursorPos(pt.x,pt.y)) throw new Win32Exception();
+        // In Settings the pointer starts over the caption; let the window see it enter the client area first.
+        System.Threading.Thread.Sleep(120);
         Emit(new Input[]{new Input{kind=0,device=new Device{mouse=new Mouse{flags=2}}},new Input{kind=0,device=new Device{mouse=new Mouse{flags=4}}}});
     }
 }
@@ -168,7 +170,7 @@ function Close-Panel {
     if(Is-ClipForeground){[ClipConsentQa]::Chord(0x1B,@())}
     Await { !(Is-ClipForeground) } 'Escape did not close the panel'
 }
-function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInSettings) {
+function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInSettings,[switch]$Predecessor) {
     # These use the actual More menu, Preferences, and GPUI toggle switch at current DPI.
     $hwnd=[ClipConsentQa]::GetForegroundWindow()
     if(!(Is-ClipForeground)){throw 'Expected actual panel focused before settings'}
@@ -177,13 +179,27 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
         Start-Sleep -Milliseconds 250
         [ClipConsentQa]::Chord(0x23,@()) # End selects Preferences in the actual menu
         [ClipConsentQa]::Chord(0x0D,@())
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 500
     }
-    [ClipConsentQa]::Click($hwnd,35,69)
+    # Public predecessors keep their own Settings layout.
+    if($Predecessor){[ClipConsentQa]::Click($hwnd,35,69)}else{[ClipConsentQa]::Click($hwnd,36,93)}
     if($LegacyFormat){
         Await { (Test-Path -LiteralPath $legacy -PathType Leaf) -eq (!$Enabled) } "Legacy Settings did not save off=$(!$Enabled)"
     }else{
-        Await { (Test-Path -LiteralPath $choice -PathType Container) -eq $Enabled } "Settings did not persist opt-in=$Enabled"
+        try {
+            Await { (Test-Path -LiteralPath $choice -PathType Container) -eq $Enabled } "Settings did not persist opt-in=$Enabled"
+        } catch {
+            # Keep what was on screen, so a missed switch can be told from a rejected change.
+            Add-Type -AssemblyName System.Drawing
+            $screen=[Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $shot=New-Object Drawing.Bitmap $screen.Width,$screen.Height
+            $paint=[Drawing.Graphics]::FromImage($shot)
+            $paint.CopyFromScreen(0,0,0,0,$shot.Size)
+            $null=New-Item -ItemType Directory -Force settings-failure
+            $shot.Save((Join-Path (Resolve-Path settings-failure) "$Family-$Scenario.png"))
+            $paint.Dispose(); $shot.Dispose()
+            throw
+        }
     }
 }
 
@@ -211,7 +227,7 @@ try {
         $beforeArp=Get-ItemProperty $arpPath
         Open-Standalone
         Probe-Key @(0x11,0x12) $true $true 'public v0.9.7 fallback before upgrade'
-        Toggle-Setting $true
+        Toggle-Setting $true -Predecessor
         Close-Panel
         Probe-Key @(0x5B) $true $false 'public v0.9.7 owns key only after actual user consent'
         Close-Panel
