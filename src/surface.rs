@@ -97,28 +97,6 @@ fn describe(r: &Value) -> (&'static [u8], String, String) {
     (path, title, detail)
 }
 
-fn file_symbol(name: &str, folder: bool) -> Img {
-    use std::sync::OnceLock;
-    static FOLDER: OnceLock<Arc<Image>> = OnceLock::new();
-    static PDF: OnceLock<Arc<Image>> = OnceLock::new();
-    static SHEET: OnceLock<Arc<Image>> = OnceLock::new();
-    static WORD: OnceLock<Arc<Image>> = OnceLock::new();
-    static OTHER: OnceLock<Arc<Image>> = OnceLock::new();
-    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
-    let (cache, data) = match kind.as_deref() {
-        _ if folder => (&FOLDER, glyph!("file-folder")),
-        Some("pdf") => (&PDF, glyph!("file-pdf")),
-        Some("xls" | "xlsx" | "csv") => (&SHEET, glyph!("file-sheet")),
-        Some("doc" | "docx") => (&WORD, glyph!("file-word")),
-        _ => (&OTHER, glyph!("file-text")),
-    };
-    img(cache
-        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Svg, data.to_vec())))
-        .clone())
-    .size(px(28.))
-    .flex_shrink_0()
-}
-
 fn focus_ring(theme: native_ui::gpui_kit::NativeTheme) -> Div {
     let t = theme.tokens;
     div()
@@ -1006,7 +984,10 @@ impl Desktop {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(file_symbol(&title, r["folder"] == true)),
+                                .child(native_ui::gpui_kit::file_mark(
+                                    native_ui::FileKind::of(&title, r["folder"] == true),
+                                    28.,
+                                )),
                         )
                     })
                     .when(!is_file && !plain, |d| {
