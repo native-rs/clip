@@ -81,6 +81,11 @@ function FixturePicture([bool]$warm) {
     try {
       $im.Save($stream,[Drawing.Imaging.ImageFormat]::Png);$stream.Position=0
       [ClipReleaseFrame]::Put($fixture.Handle,$pngFmt,$stream.ToArray())
+      if($warm){
+        $original=[ClipReleaseFrame]::Read($fixture.Handle,$pngFmt)
+        if(!$original){throw 'Cannot read back the independent original PNG'}
+        $script:warmOriginal=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$original))
+      }
     }finally {$stream.Dispose()}
   }finally {$bold.Dispose();$pen.Dispose();$g.Dispose();$im.Dispose()}
   Start-Sleep -Milliseconds 650
@@ -168,11 +173,11 @@ try {
   $keys.SendKeys('{UP}'); Start-Sleep -Milliseconds 160; $keys.SendKeys('{RIGHT}'); Start-Sleep -Milliseconds 220; $keys.SendKeys('{ENTER}')
   Await {
     $raw=[ClipReleaseFrame]::Read($fixture.Handle,$pngFmt)
-    if($null -eq $raw){return $false}
+    if($null -eq $raw -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$raw)) -cne $script:warmOriginal){return $false}
     $png=[IO.MemoryStream]::new($raw);$im=[Drawing.Bitmap]::new($png)
     try {$p=$im.GetPixel(2,2); return $im.Width -eq 420 -and $im.Height -eq 238 -and $p.R -eq 238 -and $p.G -eq 213 -and $p.B -eq 167} finally {$im.Dispose();$png.Dispose()}
   } 'second picture actually restored by Right/Enter'
-  @{version=$Version;source=$sourceKind;asset=$link;family=$Family;setup=$SetupSha256;setupBytes=(Get-Item $installer).Length;installedExe=$EngineSha256;installedBytes=(Get-Item $exe).Length;runtime=(Get-ComputerInfo -Property OsName).OsName;standalone=$true;realClipboardFixture=$true;twoColumnsAndArrowRestore=$true} | ConvertTo-Json | Set-Content (Join-Path $out 'evidence.json') -Encoding utf8NoBOM
+  @{version=$Version;source=$sourceKind;asset=$link;family=$Family;setup=$SetupSha256;setupBytes=(Get-Item $installer).Length;installedExe=$EngineSha256;installedBytes=(Get-Item $exe).Length;runtime=(Get-ComputerInfo -Property OsName).OsName;standalone=$true;realClipboardFixture=$true;twoColumnsAndArrowRestore=$true;originalAndRestoredPngSha256=$script:warmOriginal} | ConvertTo-Json | Set-Content (Join-Path $out 'evidence.json') -Encoding utf8NoBOM
 } finally {
   if(Test-Path $exe){ExecWait $exe '--exit'}
   if($app){[void]$app.WaitForExit(7000)}
