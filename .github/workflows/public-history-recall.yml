@@ -1,0 +1,47 @@
+name: Clip
+on:
+  push:
+    branches: [qa/0.9.9-public-history-recall]
+permissions:
+  contents: read
+jobs:
+  public-history:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        lane: [inno, native-preview]
+        repeat: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch and verify exact published 0.9.9 bytes anonymously
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/packages,checks | Out-Null
+          '0.9.9' | Set-Content checks/version.txt
+          foreach ($spec in @(
+            @{name='Clip-Setup-0.9.9.exe'; dir='dist'; receipt='checks/inno.sha256'; sha='e647eeda0889e64f675ffea333acb5f3df40c8d17901d8b66e041e6233e90be4'},
+            @{name='Clip-Preview-Setup-0.9.9-x64.exe'; dir='dist/packages'; receipt='checks/preview.sha256'; sha='c20117c8e910a037913f87cccf65cae86dce2ebce2962dc21abb96fe7a1b2ce2'}
+          )) {
+            $url="https://github.com/native-rs/clip/releases/download/v0.9.9/"+$spec.name
+            $dst=Join-Path $spec.dir $spec.name
+            Invoke-WebRequest $url -OutFile $dst
+            $decl=(Invoke-RestMethod ($url+'.sha256')).ToString().Trim().Split(' ')[0]
+            if ((Get-FileHash $dst).Hash -ne $spec.sha -or $decl -ne $spec.sha) { throw 'Public artifact mismatch' }
+            $spec.sha | Set-Content $spec.receipt
+          }
+      - name: Physically recall older text on both installed versions
+        env:
+          CLIP_REPLAY_LANE: ${{ matrix.lane }}
+          CLIP_UPGRADE_FROM: '0.9.8'
+        run: pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-published-upgrade.ps1
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: old-history-${{ matrix.lane }}-${{ matrix.repeat }}
+          path: upgrade-evidence/*.json
+          if-no-files-found: warn
