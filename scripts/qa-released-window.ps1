@@ -13,6 +13,41 @@ public static class ClipReleaseFrame {
   [StructLayout(LayoutKind.Sequential)] public struct Point {public int X,Y;}
   [StructLayout(LayoutKind.Sequential)] public struct Rect {public int L,T,R,B;}
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr win);
+  [DllImport("user32.dll",SetLastError=true)] static extern bool OpenClipboard(IntPtr hwnd);
+  [DllImport("user32.dll",SetLastError=true)] static extern bool CloseClipboard();
+  [DllImport("user32.dll",SetLastError=true)] static extern bool EmptyClipboard();
+  [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SetClipboardData(uint fmt,IntPtr data);
+  [DllImport("user32.dll",SetLastError=true)] static extern IntPtr GetClipboardData(uint fmt);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern uint RegisterClipboardFormat(string fmt);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr GlobalAlloc(uint flags,UIntPtr size);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr GlobalLock(IntPtr h);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr h);
+  [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr h);
+  static void Open(IntPtr owner) {
+    for(int i=0;i<60;i++){if(OpenClipboard(owner))return;System.Threading.Thread.Sleep(35);}
+    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"Clean Windows fixture clipboard unavailable");
+  }
+  public static void Put(IntPtr owner,uint fmt,byte[] buffer) {
+    if(fmt==0 || owner==IntPtr.Zero || buffer.Length==0) throw new ArgumentException();
+    Open(owner);IntPtr mem=IntPtr.Zero;
+    try {
+      if(!EmptyClipboard()) throw new System.ComponentModel.Win32Exception();
+      mem=GlobalAlloc(2,(UIntPtr)buffer.Length);
+      if(mem==IntPtr.Zero) throw new OutOfMemoryException();
+      var raw=GlobalLock(mem); if(raw==IntPtr.Zero)throw new System.ComponentModel.Win32Exception();
+      try {Marshal.Copy(buffer,0,raw,buffer.Length);}finally{GlobalUnlock(mem);}
+      if(SetClipboardData(fmt,mem)==IntPtr.Zero)throw new System.ComponentModel.Win32Exception();
+      mem=IntPtr.Zero;
+    }finally{if(mem!=IntPtr.Zero)GlobalFree(mem);CloseClipboard();}
+  }
+  public static byte[] Read(IntPtr owner,uint fmt) {
+    Open(owner);try{var mem=GetClipboardData(fmt);if(mem==IntPtr.Zero)return null;
+    ulong n=GlobalSize(mem).ToUInt64();if(n<8 || n>4194304)return null;var raw=GlobalLock(mem);if(raw==IntPtr.Zero)return null;
+    try{var bytes=new byte[(int)n];Marshal.Copy(raw,bytes,0,bytes.Length);return bytes;}finally{GlobalUnlock(mem);}
+    }finally{CloseClipboard();}
+  }
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h,out Rect r);
@@ -24,7 +59,7 @@ public static class ClipReleaseFrame {
 '@
 function Await($condition,$why) {
   $until=[DateTime]::UtcNow.AddSeconds(12)
-  do {if (& $condition) {return}; Start-Sleep -Milliseconds 100} while ([DateTime]::UtcNow -lt $until)
+  do {[Windows.Forms.Application]::DoEvents(); if (& $condition) {return}; Start-Sleep -Milliseconds 100} while ([DateTime]::UtcNow -lt $until)
   throw "Timed out: $why"
 }
 function ExecWait($file,$arguments) {
@@ -42,13 +77,10 @@ function FixturePicture([bool]$warm) {
     $g.Clear($bg);$g.SmoothingMode=[Drawing.Drawing2D.SmoothingMode]::AntiAlias
     if($warm){for($i=0;$i -lt 6;$i++) {$g.DrawEllipse($pen,85+10*$i,24+9*$i,260-20*$i,178-18*$i)}}
     else {for($i=0;$i -lt 5;$i++) {$g.DrawLine($pen,70,168-24*$i,350,68+14*$i)};$g.DrawLine($bold,70,189,350,189)}
-    $data=[Windows.Forms.DataObject]::new()
     $stream=[IO.MemoryStream]::new()
     try {
       $im.Save($stream,[Drawing.Imaging.ImageFormat]::Png);$stream.Position=0
-      $data.SetData('PNG',$false,$stream)
-      $data.SetData([Windows.Forms.DataFormats]::Bitmap,$true,$im)
-      [Windows.Forms.Clipboard]::SetDataObject($data,$true,10,75)
+      [ClipReleaseFrame]::Put($fixture.Handle,$pngFmt,$stream.ToArray())
     }finally {$stream.Dispose()}
   }finally {$bold.Dispose();$pen.Dispose();$g.Dispose();$im.Dispose()}
   Start-Sleep -Milliseconds 650
@@ -95,13 +127,15 @@ if((Get-FileHash $installer -Algorithm SHA256).Hash -ine $SetupSha256){throw 'Re
 ExecWait $installer '/silent'
 if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $EngineSha256 -or (Get-Item $exe).VersionInfo.ProductVersion -ne $Version){throw 'Installed PE differs'}
 try {
+  $fixture=[Windows.Forms.Form]::new(); $fixture.Text='Схемы';$fixture.ShowInTaskbar=$false;$fixture.Show();$fixture.Activate();[void][ClipReleaseFrame]::SetForegroundWindow($fixture.Handle)
+  $pngFmt=[ClipReleaseFrame]::RegisterClipboardFormat('PNG');
   $app=Start-Process $exe -ArgumentList '--background' -PassThru
   Write-Host "Started ordinary installed Buffer.exe PID=$($app.Id)"
   Await { if ($app.HasExited){throw "Installed process exited before controller, $($app.ExitCode)"}; [ClipReleaseFrame]::FindWindow('Buffer.Clipboard.Panel',[IntPtr]::Zero) -ne [IntPtr]::Zero } 'ordinary installed controller'
   Start-Sleep -Milliseconds 900
-  [Windows.Forms.Clipboard]::SetText('Проверить подписи к схеме');Start-Sleep -Milliseconds 650
+  [ClipReleaseFrame]::Put($fixture.Handle,13,[Text.Encoding]::Unicode.GetBytes("Проверить подписи к схеме`0"));Start-Sleep -Milliseconds 650
   FixturePicture $true;FixturePicture $false
-  [Windows.Forms.Clipboard]::SetText('Эскизы · второй корпус');Start-Sleep -Milliseconds 650
+  [ClipReleaseFrame]::Put($fixture.Handle,13,[Text.Encoding]::Unicode.GetBytes("Эскизы · второй корпус`0"));Start-Sleep -Milliseconds 650
   $open=Start-Process $exe -PassThru; if(!$open.WaitForExit(9000) -or $open.ExitCode){throw 'Opening existing panel failed'}
   Await { (Panel) -ne [IntPtr]::Zero } 'visible installed Clip'
   Start-Sleep -Milliseconds 1000
@@ -127,16 +161,15 @@ try {
   # The arrow enters the second grid column; Enter must restore its original PNG.
   $keys.SendKeys('{UP}'); Start-Sleep -Milliseconds 160; $keys.SendKeys('{RIGHT}'); Start-Sleep -Milliseconds 220; $keys.SendKeys('{ENTER}')
   Await {
-    $d=[Windows.Forms.Clipboard]::GetDataObject()
-    if (!$d -or !$d.GetDataPresent('PNG',$false)) {return $false}
-    $png=$d.GetData('PNG',$false)
-    if($png -isnot [IO.MemoryStream]){return $false}
-    $png.Position=0;$im=[Drawing.Bitmap]::new($png)
-    try {$p=$im.GetPixel(2,2); return $im.Width -eq 420 -and $im.Height -eq 238 -and $p.R -eq 238 -and $p.G -eq 213 -and $p.B -eq 167} finally {$im.Dispose()}
+    $raw=[ClipReleaseFrame]::Read($fixture.Handle,$pngFmt)
+    if($null -eq $raw){return $false}
+    $png=[IO.MemoryStream]::new($raw);$im=[Drawing.Bitmap]::new($png)
+    try {$p=$im.GetPixel(2,2); return $im.Width -eq 420 -and $im.Height -eq 238 -and $p.R -eq 238 -and $p.G -eq 213 -and $p.B -eq 167} finally {$im.Dispose();$png.Dispose()}
   } 'second picture actually restored by Right/Enter'
   @{version=$Version;source=$sourceKind;asset=$link;setup=$SetupSha256;installedExe=$EngineSha256;runtime=(Get-ComputerInfo -Property OsName).OsName;standalone=$true;realClipboardFixture=$true;twoColumnsAndArrowRestore=$true} | ConvertTo-Json | Set-Content (Join-Path $out 'evidence.json') -Encoding utf8NoBOM
 } finally {
   if(Test-Path $exe){ExecWait $exe '--exit'}
   if($app){[void]$app.WaitForExit(7000)}
+  if($fixture){$fixture.Dispose()}
   if(Test-Path "$dir/Uninstall.exe"){ExecWait "$dir/Uninstall.exe" '/silent'}
 }
