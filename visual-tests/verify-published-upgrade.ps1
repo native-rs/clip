@@ -6,7 +6,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 if ($env:BUFFER_TEST_DIR) { throw 'Fixture must use the real installed app profile, not a test override' }
 $versionOld = $env:CLIP_UPGRADE_FROM
-if ($versionOld -notin '0.9.8','0.9.7') { throw 'Unknown published upgrade baseline' }
+if ($versionOld -notin '0.9.5','0.9.6','0.9.7','0.9.8') { throw 'Unknown published upgrade baseline' }
 $versionNew = (Get-Content 'checks/version.txt' -Raw).Trim()
 if ($versionNew -notmatch '^\d+\.\d+\.\d+$' -or [version]$versionNew -le [version]$versionOld) { throw 'Expected a version newer than the public compatibility fixture' }
 $arpRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -33,6 +33,13 @@ if ($versionOld -eq '0.9.7') {
         $s.Old=$s.Old.Replace('0.9.8','0.9.7')
         $s.OldSha=if($s.Id -eq 'inno') {'c7c05d7abf6138c220a786d67822069cd65d3b3eefcd95efa800e920252a4a61'} else {'b133ce508b1912244e7c0c69625ae7b4a63dbfefe08697d6e4f962b5f9885da0'}
     }
+}
+if ($versionOld -in '0.9.5','0.9.6') {
+    foreach ($s in $specs) {
+        $s.Old=$s.Old.Replace('0.9.8',$versionOld)
+    }
+    $specs[0].OldSha=if($versionOld -eq '0.9.5'){'7ba2386e423d87ffb7c4f827a4489baf58e3b141708491ecc19009ec3352ad2c'}else{'b149b398846db45548c35bad6ebc50449b1885074c9fb9355c56be52f446c913'}
+    $specs[1].OldSha=if($versionOld -eq '0.9.5'){'7b6c78158c5c044599c8d2354bc894caa5385ec43ce174ef910d0411e1f98db5'}else{'eac417a787880c97787fdded926568e066dec445ae34b78d0eb82d7e3b1827e2'}
 }
 $specs=@($specs | Where-Object { $_.Id -ceq $env:CLIP_REPLAY_LANE })
 if ($specs.Count -ne 1) { throw 'Explicit isolated lane required' }
@@ -63,7 +70,7 @@ foreach ($s in $specs) {
     $old = Join-Path $download $s.Old
     $url = "https://github.com/native-rs/clip/releases/download/v$versionOld/$($s.Old)"
     Invoke-WebRequest $url -OutFile $old
-    if ((Get-FileHash $old -Algorithm SHA256).Hash -ne $s.OldSha) { throw "Wrong public $($s.Id) 0.9.8 installer digest" }
+    if ((Get-FileHash $old -Algorithm SHA256).Hash -ne $s.OldSha) { throw "Wrong public $($s.Id) $versionOld installer digest" }
     $s | Add-Member -NotePropertyName OldPath -NotePropertyValue $old
     if (!(Test-Path -LiteralPath $s.New) -or (Get-FileHash $s.New -Algorithm SHA256).Hash -ne $s.NewSha) { throw "Candidate artifact missing or not byte-identical to the standard build: $($s.New)" }
 }
@@ -324,7 +331,7 @@ try {
             Set-GeneratedText $labelA
             $flags = @($spec.Flags)
             if ($spec.Id -eq 'inno') { $flags += ('/DIR="' + $dir + '"') }
-            Complete-Setup (Start-Setup $spec.OldPath $flags) "$($spec.Id) public 0.9.8 install"
+            Complete-Setup (Start-Setup $spec.OldPath $flags) "$($spec.Id) public $versionOld install"
             $arpBefore=Assert-Arp $spec $versionOld $installed
             $report.oldArpVersion=$arpBefore.DisplayVersion
             $report.oldPeVersion=(Get-Item $installed).VersionInfo.FileVersion
