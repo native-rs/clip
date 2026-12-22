@@ -229,7 +229,7 @@ fn main() {
                 cx,
             );
             view.receive(json!({"method":"settings","data":{"capture":true,"win_v":true}}), w, cx);
-            view.receive(json!({"method":"update","data":{"version":"0.9.8","label":"Обновления Preview в Hub"}}), w, cx);
+            view.receive(json!({"method":"update","data":{"version":"0.9.9","label":"Обновления Preview в Hub"}}), w, cx);
             view.receive(json!({"method":"paint","data":{"rows":rows,"open":true,"reset":true,"view":"all"}}), w, cx);
             view.receive(json!({"method":"previews","data":[[1,thumb]]}), w, cx);
             view

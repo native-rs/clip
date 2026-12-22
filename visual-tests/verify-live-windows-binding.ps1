@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][ValidateSet('inno','native-preview')][string]$Family,
       [Parameter(Mandatory)][string]$Probe,
-      [ValidateSet('clean','upgrade-current')][string]$Scenario='clean')
+      [ValidateSet('clean','upgrade-current','upgrade-previous')][string]$Scenario='clean')
 $ErrorActionPreference='Stop'
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable Windows fixture only'}
 $Probe=(Resolve-Path $Probe).Path
@@ -111,8 +111,8 @@ if ($Family -eq 'inno') {
     $dir=Join-Path $env:LOCALAPPDATA 'Programs/Buffer'
     $setupArgs=@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/MERGETASKS="!startup,!desktopicon"')
     $remove='unins000.exe'
-    $oldAsset='Clip-Setup-0.9.7.exe'
-    $oldHash='c7c05d7abf6138c220a786d67822069cd65d3b3eefcd95efa800e920252a4a61'
+    $oldAsset='Clip-Setup-0.9.8.exe'
+    $oldHash='78d8b1f68431a9184ff02235c4c9de33764d74cd6301634f577f5ef7fc23b810'
     $arp='Buffer.Clipboard_is1'
 } else {
     $setup=(Resolve-Path "dist/packages/Clip-Preview-Setup-$version-x64.exe").Path
@@ -120,9 +120,14 @@ if ($Family -eq 'inno') {
     $dir=Join-Path $env:LOCALAPPDATA 'Programs/native/Clip Preview'
     $setupArgs=@('/silent')
     $remove='Uninstall.exe'
-    $oldAsset='Clip-Preview-Setup-0.9.7-x64.exe'
-    $oldHash='b133ce508b1912244e7c0c69625ae7b4a63dbfefe08697d6e4f962b5f9885da0'
+    $oldAsset='Clip-Preview-Setup-0.9.8-x64.exe'
+    $oldHash='278f65fef4d8cad35528f3f36bb880b2e1aa5dec1d237813582628ebaefef40a'
     $arp='native.Clip.Preview_is1'
+}
+$oldVersion=if ($Scenario -eq 'upgrade-previous') {'0.9.7'} else {'0.9.8'}
+if ($oldVersion -eq '0.9.7') {
+    $oldAsset=$oldAsset.Replace('0.9.8','0.9.7')
+    $oldHash=if ($Family -eq 'inno') {'c7c05d7abf6138c220a786d67822069cd65d3b3eefcd95efa800e920252a4a61'} else {'b133ce508b1912244e7c0c69625ae7b4a63dbfefe08697d6e4f962b5f9885da0'}
 }
 $exe=Join-Path $dir 'Buffer.exe'
 if((Get-FileHash $setup -Algorithm SHA256).Hash -ine $sum){ throw 'Unexpected installer bytes' }
@@ -217,19 +222,19 @@ try {
         $binding.setup_sha256 -ine $sum -or $binding.exe_sha256 -notmatch '^[0-9a-f]{64}$') {
         throw 'Candidate receipt differs from exact build identity'
     }
-    $upgrading=$Scenario -eq 'upgrade-current'
+    $upgrading=$Scenario -ne 'clean'
     if ($upgrading) {
         $old=Join-Path $env:RUNNER_TEMP $oldAsset
-        Invoke-WebRequest "https://github.com/native-rs/clip/releases/download/v0.9.7/$oldAsset" -OutFile $old -TimeoutSec 90
-        if ((Get-FileHash $old -Algorithm SHA256).Hash -ine $oldHash) {throw 'Wrong public v0.9.7 setup'}
+        Invoke-WebRequest "https://github.com/native-rs/clip/releases/download/v$oldVersion/$oldAsset" -OutFile $old -TimeoutSec 90
+        if ((Get-FileHash $old -Algorithm SHA256).Hash -ine $oldHash) {throw 'Wrong public v0.9.8 setup'}
         Run-Setup $old $setupArgs
-        if ((Get-Item $exe).VersionInfo.ProductVersion -ne '0.9.7') {throw 'Public previous installer did not install v0.9.7'}
+        if ((Get-Item $exe).VersionInfo.ProductVersion -ne $oldVersion) {throw 'Public previous installer did not install v0.9.8'}
         $beforeArp=Get-ItemProperty $arpPath
         Open-Standalone
-        Probe-Key @(0x11,0x12) $true $true 'public v0.9.7 fallback before upgrade'
+        Probe-Key @(0x11,0x12) $true $true 'public v0.9.8 fallback before upgrade'
         Toggle-Setting $true -Predecessor
         Close-Panel
-        Probe-Key @(0x5B) $true $false 'public v0.9.7 owns key only after actual user consent'
+        Probe-Key @(0x5B) $true $false 'public v0.9.8 owns key only after actual user consent'
         Close-Panel
         $consent=(Get-Item -LiteralPath $choice).CreationTimeUtc
         Exit-Clip

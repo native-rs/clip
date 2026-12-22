@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  NATIVE_SETUP_REV: 0ba94c5078e3131b650c033aa9d762d8e1e13471
+  NATIVE_SETUP_REV: 67d01a2783b73f288c7a04e0262c3ce936ded147
 jobs:
   test:
     runs-on: windows-latest
@@ -202,7 +202,7 @@ jobs:
           (Get-FileHash "dist/packages/Clip-Preview-Setup-$version-x64.exe").Hash | Set-Content checks/preview.sha256
           [ordered]@{
             schema='native.binding.qa.v1'; source=$env:GITHUB_SHA; app_id='native.clip'; version=$version;
-            bridge='9e259f8dda250699f5ff937f9549b802e9d83e2e'; sdk='20a032efec294e3efb025d9d46b6d5470c52b8b6';
+            bridge='80cc2c43728a94cc52830760ac437de21b75ff17'; sdk='67d01a2783b73f288c7a04e0262c3ce936ded147';
             payloads=[ordered]@{
               inno=[ordered]@{exe='Buffer.exe'; exe_sha256=(Get-Content "$env:RUNNER_TEMP/clip-inno-engine.sha256" -Raw).Trim().ToLowerInvariant(); setup_sha256=(Get-Content checks/inno.sha256 -Raw).Trim().ToLowerInvariant()};
               'native-preview'=[ordered]@{exe='Buffer.exe'; exe_sha256=(Get-Content "$env:RUNNER_TEMP/clip-preview-engine.sha256" -Raw).Trim().ToLowerInvariant(); setup_sha256=(Get-Content checks/preview.sha256 -Raw).Trim().ToLowerInvariant()}
@@ -221,7 +221,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [inno, native-preview, locked-uninstaller]
+        include:
+          - {lane: inno, from: '0.9.7'}
+          - {lane: inno, from: '0.9.8'}
+          - {lane: native-preview, from: '0.9.7'}
+          - {lane: native-preview, from: '0.9.8'}
+          - {lane: locked-uninstaller, from: locked}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -241,6 +246,7 @@ jobs:
       - if: matrix.lane != 'locked-uninstaller'
         env:
           CLIP_REPLAY_LANE: ${{ matrix.lane }}
+          CLIP_UPGRADE_FROM: ${{ matrix.from }}
         run: |
           pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-published-upgrade.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -251,7 +257,7 @@ jobs:
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: aggregate-proof-${{ matrix.lane }}
+          name: aggregate-proof-${{ matrix.lane }}-${{ matrix.from }}
           path: |
             upgrade-evidence/*.json
             evidence/*.json
@@ -303,7 +309,7 @@ jobs:
       fail-fast: false
       matrix:
         lane: [inno, native-preview]
-        scenario: [clean, upgrade-current]
+        scenario: [clean, upgrade-current, upgrade-previous]
     steps:
       - uses: actions/checkout@v6
         with:

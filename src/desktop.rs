@@ -33,20 +33,28 @@ pub struct Desktop {
     _subscriptions: Vec<Subscription>,
 }
 // The panel shipped as an opaque surface; Mica behind a popup is a separate decision.
-fn profile(theme: &str) -> Profile {
+fn app_accent(text: &str) -> native_ui::Accent {
+    Profile::from_stored_for(text, "clip").accent
+}
+
+fn profile(theme: &str, accent: native_ui::Accent) -> Profile {
+    // The local mode and opaque panel stay in charge. The shared appearance only owns the accent.
     Profile {
         mode: theme.parse().unwrap_or_default(),
+        accent,
         material: Material::Solid,
-        ..Profile::default()
+        ..Profile::DEFAULT
     }
 }
-fn palette(theme: &str, w: &Window) -> NativeTheme {
+
+fn palette(theme: &str, accent: native_ui::Accent, w: &Window) -> NativeTheme {
     let system_dark = matches!(
         w.appearance(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     );
-    NativeTheme::resolve(profile(theme), system_dark)
+    NativeTheme::resolve(profile(theme, accent), system_dark)
 }
+
 impl Desktop {
     pub(crate) fn new(
         placeholder: &'static str,
@@ -64,7 +72,7 @@ impl Desktop {
             RawWindowHandle::Win32(win) => win.hwnd.get() as usize,
             _ => unreachable!(),
         };
-        let theme = palette("system", w);
+        let theme = palette("system", app_accent(&native_ui::look()), w);
         cx.set_global(theme);
         let query = cx.new(|cx| InputState::new(placeholder, cx));
         let focus = cx.focus_handle();
@@ -98,7 +106,9 @@ impl Desktop {
                 cx.notify();
             }),
             cx.observe_window_activation(w, |this, w, cx| {
-                if !w.is_window_active() && this.local["more"] == true {
+                if w.is_window_active() {
+                    this.apply_accent(app_accent(&native_ui::look()), w, cx);
+                } else if this.local["more"] == true {
                     this.dismiss_more();
                 }
                 cx.notify();
@@ -140,8 +150,12 @@ impl Desktop {
         }
     }
     pub fn sync_theme(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let t = palette(&self.theme_name, w);
-        if t.scheme != self.theme.scheme {
+        self.apply_accent(self.theme.profile.accent, w, cx);
+    }
+
+    fn apply_accent(&mut self, accent: native_ui::Accent, w: &mut Window, cx: &mut Context<Self>) {
+        let t = palette(&self.theme_name, accent, w);
+        if t.scheme != self.theme.scheme || t.profile != self.theme.profile {
             self.theme = t;
             cx.set_global(t);
         }
@@ -323,7 +337,7 @@ pub fn open(
     start: Start,
 ) {
     gpui_platform::application().run(move |cx| {
-        init(profile("system"), cx);
+        init(profile("system", app_accent(&native_ui::look())), cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -370,4 +384,31 @@ pub fn open(
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod shared_accent_tests {
+    use super::*;
+    use native_ui::{Accent, ThemeMode};
+
+    #[test]
+    fn only_our_application_accent_changes_light_and_dark_render_tokens() {
+        let own = app_accent("accent.other=orange\n");
+        assert_eq!(own, Accent::Berry);
+        let custom = app_accent("accent.clip=teal\naccent.other=berry\n");
+        assert_eq!(custom, Accent::Teal);
+        let before = profile("dark", own);
+        let after = profile("dark", custom);
+        assert_eq!(after.mode, ThemeMode::Dark);
+        assert_eq!(after.material, Material::Solid);
+        for dark in [true, false] {
+            let mode = if dark { "dark" } else { "light" };
+            let a = profile(mode, own).theme(dark).colors;
+            let b = profile(mode, custom).theme(dark).colors;
+            assert_ne!(a.action, b.action);
+            assert_ne!(a.selected, b.selected);
+            assert_eq!(a.paper, b.paper);
+        }
+        assert_eq!(before.density, after.density);
+    }
 }

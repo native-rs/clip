@@ -1,19 +1,18 @@
 [package]
 name = "rust-clipboard"
-version = "0.9.8"
+version = "0.9.9"
 edition = "2024"
 description = "Clip — локальная история буфера обмена Windows"
 repository = "https://github.com/native-rs/clip"
 
 [dependencies]
-native-contracts = { git = "https://github.com/native-rs/sdk", rev = "0ba94c5078e3131b650c033aa9d762d8e1e13471" }
+native-contracts = { git = "https://github.com/native-rs/sdk", rev = "67d01a2783b73f288c7a04e0262c3ce936ded147" }
 bincode = "1.3"
 serde = { version = "1", features = ["derive", "rc"] }
 
 [target.'cfg(windows)'.dependencies]
-native-bridge = { git = "https://github.com/native-rs/bridge", rev = "9e259f8dda250699f5ff937f9549b802e9d83e2e" }
-native-integration-contracts = { package = "native-contracts", git = "https://github.com/native-rs/sdk", rev = "20a032efec294e3efb025d9d46b6d5470c52b8b6" }
-native-ui = {git="https://github.com/native-rs/sdk",rev="574731e9dc90ef4985a619110fac1a3755969201",features=["gpui"]}
+native-bridge = { git = "https://github.com/native-rs/bridge", rev = "80cc2c43728a94cc52830760ac437de21b75ff17" }
+native-ui = {git="https://github.com/native-rs/sdk",rev="67d01a2783b73f288c7a04e0262c3ce936ded147",features=["gpui"]}
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 async-channel = "2"
@@ -54,3 +53,6 @@ strip = true
 
 [features]
 hub-preview = []
+
+[patch."https://github.com/native-rs/bridge"]
+native-contracts = {git="https://github.com/native-rs/sdk",rev="67d01a2783b73f288c7a04e0262c3ce936ded147"}

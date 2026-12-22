@@ -120,6 +120,28 @@ function Save-EdgeFrame($chrome,[string]$name) {
         $image.Save((Join-Path $out "$Theme-$name.png"),[System.Drawing.Imaging.ImageFormat]::Png)
     } finally { $graphics.Dispose(); $image.Dispose() }
 }
+# Inspect the actual selected GPUI filter, not an exported CSS or token report.
+function Assert-TabInk($chrome,[bool]$teal) {
+    $want=if($Theme -eq 'dark'){if($teal){'414F4E'}else{'53474E'}}else{if($teal){'BFCCCC'}else{'D1C4CC'}}
+    $rgb=[Drawing.ColorTranslator]::FromHtml("#$want")
+    $scale=$chrome.dpi/96.0
+    $width=[int](140*$scale); $height=[int](84*$scale)
+    Wait-Until {
+        $bmp=New-Object Drawing.Bitmap($width,$height)
+        $g=[Drawing.Graphics]::FromImage($bmp)
+        try {
+            $g.CopyFromScreen($chrome.client.x,($chrome.client.y+[int](55*$scale)),0,0,$bmp.Size)
+            $hits=0
+            for($y=0;$y -lt $height;$y+=2){
+                for($x=0;$x -lt $width;$x+=2){
+                    $at=$bmp.GetPixel($x,$y)
+                    if([Math]::Abs($at.R-$rgb.R) -le 2 -and [Math]::Abs($at.G-$rgb.G) -le 2 -and [Math]::Abs($at.B-$rgb.B) -le 2){$hits++}
+                }
+            }
+            return $hits -ge 28
+        } finally {$g.Dispose();$bmp.Dispose()}
+    } "Actual selected Clip filter did not paint #$want on $Theme"
+}
 function Start-Preview {
     $p = Start-Process $exe -ArgumentList '--preview' -PassThru
     try {
@@ -170,6 +192,7 @@ try {
     $hwnd = $p.MainWindowHandle
     $before = Read-Chrome $hwnd
     $before | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM (Join-Path $out "$Theme-before-geometry.json")
+    Assert-TabInk $before $false
     $scale = $before.dpi / 96.0
     $x = $before.client.x + [int](180*$scale)
     $y = $before.client.y + [int](22*$scale)
@@ -219,8 +242,11 @@ try {
     if ($p.HasExited) { throw 'Close quit Clip rather than dismissing the panel' }
     $p.Kill()
     $p.WaitForExit()
+    # Same setting format as Hub. An unrelated component must not override Clip.
+    @('accent.clip=teal','accent.flow=orange') | Set-Content -Encoding utf8NoBOM (Join-Path $core 'look.v1.txt')
     $p2 = Start-Preview
     $reopened = Read-Chrome $p2.MainWindowHandle
+    Assert-TabInk $reopened $true
     Save-EdgeFrame $reopened 'reopened'
     if ($reopened.outer.x -ne $after.outer.x -or $reopened.outer.y -ne $after.outer.y) { throw 'Reopened Clip did not restore its position' }
     @{before=$before;after=$after;reopened=$reopened} | ConvertTo-Json -Depth 6 |
