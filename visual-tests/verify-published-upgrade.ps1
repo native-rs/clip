@@ -212,6 +212,47 @@ function Test-Escape($App) {
     $effect=Wait-For { (Clip-Hidden $App) -and ![ClipUpgradeQa]::IsWindowVisible($h) }
     return [ordered]@{testable=$true;effect=$effect;before=$before;after=(Snapshot $App.Id 'after-Escape');inputEvents=$n}
 }
+function Wait-RecalledText([uint32]$Before,[string]$Expected,[string]$Original) {
+    # Observe only the two disposable test labels; never emit clipboard contents.
+    # A sequence notification alone does not mean all formats are readable yet.
+    $trace=[ordered]@{ matched=$false; sequenceChanged=$false; reads=0; lockedReads=0; unchangedReads=0; emptyReads=0; otherReads=0; stableFinalSequence=$null }
+    $trace.matched=Wait-For {
+        $current=[ClipUpgradeQa]::GetClipboardSequenceNumber()
+        if ($current -eq $Before) { return $false }
+        $trace.sequenceChanged=$true; $trace.reads++
+        try { $value=[Windows.Forms.Clipboard]::GetText() }
+        catch {
+            if (!($_.Exception.GetBaseException() -is [Runtime.InteropServices.ExternalException])) { throw }
+            $trace.lockedReads++; return $false
+        }
+        if ([ClipUpgradeQa]::GetClipboardSequenceNumber() -ne $current) { return $false }
+        $trace.stableFinalSequence=$current
+        if ($value -ceq $Expected) { return $true }
+        if ($value -ceq $Original) { $trace.unchangedReads++ }
+        elseif ([string]::IsNullOrEmpty($value)) { $trace.emptyReads++ }
+        else { $trace.otherReads++ }
+        return $false
+    }
+    return $trace
+}
+function Test-OldHistoryBaseline($App,[string]$Exe,[string]$Older,[string]$Newer) {
+    # Prove the original A existed in the previously published app, not just
+    # that an encrypted file happened to exist or its randomized hash changed.
+    $open=Open-WithSecondLaunch $App $Exe
+    if (!$open.matched) { throw 'Published old Clip did not foreground under its own PID for the baseline' }
+    if ([Windows.Forms.Clipboard]::GetText() -cne $Newer) { throw 'Newer synthetic text B was not present before the old-app baseline' }
+    $wnd=[ClipUpgradeQa]::GetForegroundWindow()
+    if ([ClipUpgradeQa]::Owner($wnd) -ne $App.Id) { throw 'Old Clip lost focus before the baseline' }
+    [void](Send-Physical $wnd 0x46 @(0xA2))
+    if ([ClipUpgradeQa]::GetForegroundWindow() -ne $wnd) { throw 'Old Clip lost focus before typing baseline' }
+    $events=[ClipUpgradeQa]::Ascii($Older)
+    if ($events -ne 2*$Older.Length) { throw 'Incomplete baseline search input delivery' }
+    Start-Sleep -Milliseconds 650
+    $before=[ClipUpgradeQa]::GetClipboardSequenceNumber()
+    [void](Send-Physical $wnd 0x0D)
+    $observed=Wait-RecalledText $before $Older $Newer
+    return $observed
+}
 function Probe-Hotkeys($App,[string]$Exe) {
     if (!(Clip-Hidden $App)) { throw 'Compare the same --background start state for 0.9.8 and 0.9.6' }
     Show-Fixture
@@ -347,6 +388,15 @@ try {
             if ($signature -ne 'BUFFER01') { throw 'Not the real encrypted history store' }
             $report.baseline=Probe-Hotkeys $oldApp $installed
             $oldApp=Ensure-Background $oldApp $installed
+            if ($versionOld -eq '0.9.8') {
+                $report.publishedOldHistoryBaseline=Test-OldHistoryBaseline $oldApp $installed $labelA $labelB
+                if (!$report.publishedOldHistoryBaseline.matched) { throw 'Already unable to recall generated A on the previously published old app before upgrade' }
+                # Restore B via normal clipboard notification while old Clip is still listening.
+                Set-GeneratedText $labelB
+                Wait-Until { (Get-FileHash $history -Algorithm SHA256).Hash -ne $historyHash } 'Old Clip did not persist B after its UI baseline'
+                $historyHash=(Get-FileHash $history -Algorithm SHA256).Hash
+                $oldApp=Ensure-Background $oldApp $installed
+            }
             $oldPid=$oldApp.Id
             if ($spec.Id -eq 'inno') {
                 # Same flags as the in-app updater, with explicit graceful shutdown of the old PID.
@@ -403,9 +453,8 @@ try {
                 Start-Sleep -Milliseconds 650
                 $seq=[ClipUpgradeQa]::GetClipboardSequenceNumber()
                 [void](Send-Physical $historyHwnd 0x0D)
-                if (Wait-For { [ClipUpgradeQa]::GetClipboardSequenceNumber() -ne $seq }) {
-                    $report.preservedOldRecordCopied=[Windows.Forms.Clipboard]::GetText() -ceq $labelA
-                }
+                $report.historyClipboardRead=Wait-RecalledText $seq $labelA $labelB
+                $report.preservedOldRecordCopied=$report.historyClipboardRead.matched
                 $report.historyAfterEnter=Snapshot $newApp.Id 'after-history-copy-Enter'
                 if (!$report.preservedOldRecordCopied) { $report.historyControlError='Did not copy generated older A after searching on upgraded Clip' }
             }
