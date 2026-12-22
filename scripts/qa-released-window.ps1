@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Version, [string]$SetupSha256, [string]$EngineSha256, [string]$Candidate='')
+param([string]$Version, [string]$SetupSha256, [string]$EngineSha256, [string]$Candidate='', [ValidateSet('inno','native-preview')][string]$Family='native-preview')
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or
     $Version -notmatch '^\d+\.\d+\.\d+$' -or $SetupSha256 -notmatch '^[a-fA-F0-9]{64}$' -or $EngineSha256 -notmatch '^[a-fA-F0-9]{64}$') {
@@ -113,18 +113,24 @@ function SaveFrame($name) {
   $bmp=Frame
   try {$bmp.Save((Join-Path $out "$name.png"),[Drawing.Imaging.ImageFormat]::Png)}finally{$bmp.Dispose()}
 }
-$dir=Join-Path $env:LOCALAPPDATA 'Programs/native/Clip Preview'
+if ($Family -eq 'inno') {
+  $dir=Join-Path $env:LOCALAPPDATA 'Programs/Buffer'
+  $setupArgs=@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/MERGETASKS="!startup,!desktopicon"')
+  $remove='unins000.exe';$name="Clip-Setup-$Version.exe"
+} else {
+  $dir=Join-Path $env:LOCALAPPDATA 'Programs/native/Clip Preview'
+  $setupArgs=@('/silent');$remove='Uninstall.exe';$name="Clip-Preview-Setup-$Version-x64.exe"
+}
 $exe=Join-Path $dir 'Buffer.exe'
 $env:BUFFER_TEST_DIR=Join-Path $env:RUNNER_TEMP 'clip-released-history'
 $markers=Join-Path $env:LOCALAPPDATA 'native/components'
 if((Test-Path $exe) -or (Test-Path $env:BUFFER_TEST_DIR) -or (Test-Path $markers)){throw 'This is not a clean standalone Windows fixture'}
 $out=(New-Item -ItemType Directory -Force released-ui).FullName
-$name="Clip-Preview-Setup-$Version-x64.exe"
 $link="https://github.com/native-rs/clip/releases/download/v$Version/$name"
 if($Candidate){$installer=(Resolve-Path -LiteralPath $Candidate).Path;$sourceKind='candidate';$link=$null}
 else{$installer=Join-Path $env:RUNNER_TEMP $name;Invoke-WebRequest $link -OutFile $installer -TimeoutSec 90;$sourceKind='published-release'}
 if((Get-FileHash $installer -Algorithm SHA256).Hash -ine $SetupSha256){throw 'Release download differs from expected digest'}
-ExecWait $installer '/silent'
+ExecWait $installer $setupArgs
 if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $EngineSha256 -or (Get-Item $exe).VersionInfo.ProductVersion -ne $Version){throw 'Installed PE differs'}
 try {
   $fixture=[Windows.Forms.Form]::new(); $fixture.Text='Схемы';$fixture.ShowInTaskbar=$false;$fixture.Show();$fixture.Activate();[void][ClipReleaseFrame]::SetForegroundWindow($fixture.Handle)
@@ -166,10 +172,10 @@ try {
     $png=[IO.MemoryStream]::new($raw);$im=[Drawing.Bitmap]::new($png)
     try {$p=$im.GetPixel(2,2); return $im.Width -eq 420 -and $im.Height -eq 238 -and $p.R -eq 238 -and $p.G -eq 213 -and $p.B -eq 167} finally {$im.Dispose();$png.Dispose()}
   } 'second picture actually restored by Right/Enter'
-  @{version=$Version;source=$sourceKind;asset=$link;setup=$SetupSha256;installedExe=$EngineSha256;runtime=(Get-ComputerInfo -Property OsName).OsName;standalone=$true;realClipboardFixture=$true;twoColumnsAndArrowRestore=$true} | ConvertTo-Json | Set-Content (Join-Path $out 'evidence.json') -Encoding utf8NoBOM
+  @{version=$Version;source=$sourceKind;asset=$link;family=$Family;setup=$SetupSha256;setupBytes=(Get-Item $installer).Length;installedExe=$EngineSha256;installedBytes=(Get-Item $exe).Length;runtime=(Get-ComputerInfo -Property OsName).OsName;standalone=$true;realClipboardFixture=$true;twoColumnsAndArrowRestore=$true} | ConvertTo-Json | Set-Content (Join-Path $out 'evidence.json') -Encoding utf8NoBOM
 } finally {
   if(Test-Path $exe){ExecWait $exe '--exit'}
   if($app){[void]$app.WaitForExit(7000)}
   if($fixture){$fixture.Dispose()}
-  if(Test-Path "$dir/Uninstall.exe"){ExecWait "$dir/Uninstall.exe" '/silent'}
+  if(Test-Path "$dir/$remove"){ExecWait "$dir/$remove" $setupArgs}
 }
