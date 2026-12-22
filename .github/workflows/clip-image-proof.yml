@@ -1,0 +1,29 @@
+name: Installed Clip window and image selection
+on:
+  push:
+    branches: ['qa/clip-release-visual-evidence']
+permissions: { contents: read, actions: read }
+jobs:
+  installed:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          run-id: 50990128861
+          path: candidate
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./scripts/qa-released-window.ps1 -Version '0.9.9' -SetupSha256 'bf3d20017218c07e0ef4aeec2281ccd20ecdb6c11e862d375165af24f38f557f' -EngineSha256 'e8844625d441064e5cb0e6a8230edaff6d2febe1e0058609f427f63a6e26233e' -Candidate 'candidate/Clip-Preview-Setup-0.9.9-x64.exe'
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: installed-clip-images
+          path: released-ui/
+          if-no-files-found: warn
