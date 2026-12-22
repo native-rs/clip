@@ -5,7 +5,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'Uses disposable Windows desktop and synthetic clipboard and must run only on the Clip workflow on a GitHub-hosted Windows runner'
 }
 if ($env:BUFFER_TEST_DIR) { throw 'Fixture must use the real installed app profile, not a test override' }
-$versionOld = '0.9.7'
+$versionOld = $env:CLIP_UPGRADE_FROM
+if ($versionOld -notin '0.9.5','0.9.6','0.9.7','0.9.8') { throw 'Unknown published upgrade baseline' }
 $versionNew = (Get-Content 'checks/version.txt' -Raw).Trim()
 if ($versionNew -notmatch '^\d+\.\d+\.\d+$' -or [version]$versionNew -le [version]$versionOld) { throw 'Expected a version newer than the public compatibility fixture' }
 $arpRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -18,15 +19,28 @@ $download = (New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'cl
 $specs = @(
     [pscustomobject]@{
         Id='inno'; OtherArp='native.Clip.Preview_is1'; Arp='Buffer.Clipboard_is1'; folder='Programs\Buffer';
-        Old='Clip-Setup-0.9.7.exe'; OldSha='c7c05d7abf6138c220a786d67822069cd65d3b3eefcd95efa800e920252a4a61';
+        Old='Clip-Setup-0.9.8.exe'; OldSha='78d8b1f68431a9184ff02235c4c9de33764d74cd6301634f577f5ef7fc23b810';
         New="dist/Clip-Setup-$versionNew.exe"; NewSha=(Get-Content 'checks/inno.sha256' -Raw).Trim(); Uninstall='unins000.exe'; Flags=@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NORESTARTAPPLICATIONS')
     },
     [pscustomobject]@{
         Id='native-preview'; OtherArp='Buffer.Clipboard_is1'; Arp='native.Clip.Preview_is1'; folder='Programs\native\Clip Preview';
-        Old='Clip-Preview-Setup-0.9.7-x64.exe'; OldSha='b133ce508b1912244e7c0c69625ae7b4a63dbfefe08697d6e4f962b5f9885da0';
+        Old='Clip-Preview-Setup-0.9.8-x64.exe'; OldSha='278f65fef4d8cad35528f3f36bb880b2e1aa5dec1d237813582628ebaefef40a';
         New="dist/packages/Clip-Preview-Setup-$versionNew-x64.exe"; NewSha=(Get-Content 'checks/preview.sha256' -Raw).Trim(); Uninstall='Uninstall.exe'; Flags=@('/silent')
     }
 )
+if ($versionOld -eq '0.9.7') {
+    foreach ($s in $specs) {
+        $s.Old=$s.Old.Replace('0.9.8','0.9.7')
+        $s.OldSha=if($s.Id -eq 'inno') {'c7c05d7abf6138c220a786d67822069cd65d3b3eefcd95efa800e920252a4a61'} else {'b133ce508b1912244e7c0c69625ae7b4a63dbfefe08697d6e4f962b5f9885da0'}
+    }
+}
+if ($versionOld -in '0.9.5','0.9.6') {
+    foreach ($s in $specs) {
+        $s.Old=$s.Old.Replace('0.9.8',$versionOld)
+    }
+    $specs[0].OldSha=if($versionOld -eq '0.9.5'){'7ba2386e423d87ffb7c4f827a4489baf58e3b141708491ecc19009ec3352ad2c'}else{'b149b398846db45548c35bad6ebc50449b1885074c9fb9355c56be52f446c913'}
+    $specs[1].OldSha=if($versionOld -eq '0.9.5'){'7b6c78158c5c044599c8d2354bc894caa5385ec43ce174ef910d0411e1f98db5'}else{'eac417a787880c97787fdded926568e066dec445ae34b78d0eb82d7e3b1827e2'}
+}
 $specs=@($specs | Where-Object { $_.Id -ceq $env:CLIP_REPLAY_LANE })
 if ($specs.Count -ne 1) { throw 'Explicit isolated lane required' }
 function Set-GeneratedText([string]$text) {
@@ -56,7 +70,7 @@ foreach ($s in $specs) {
     $old = Join-Path $download $s.Old
     $url = "https://github.com/native-rs/clip/releases/download/v$versionOld/$($s.Old)"
     Invoke-WebRequest $url -OutFile $old
-    if ((Get-FileHash $old -Algorithm SHA256).Hash -ne $s.OldSha) { throw "Wrong public $($s.Id) 0.9.7 installer digest" }
+    if ((Get-FileHash $old -Algorithm SHA256).Hash -ne $s.OldSha) { throw "Wrong public $($s.Id) $versionOld installer digest" }
     $s | Add-Member -NotePropertyName OldPath -NotePropertyValue $old
     if (!(Test-Path -LiteralPath $s.New) -or (Get-FileHash $s.New -Algorithm SHA256).Hash -ne $s.NewSha) { throw "Candidate artifact missing or not byte-identical to the standard build: $($s.New)" }
 }
@@ -199,7 +213,7 @@ function Test-Escape($App) {
     return [ordered]@{testable=$true;effect=$effect;before=$before;after=(Snapshot $App.Id 'after-Escape');inputEvents=$n}
 }
 function Probe-Hotkeys($App,[string]$Exe) {
-    if (!(Clip-Hidden $App)) { throw 'Compare the same --background start state for 0.9.7 and 0.9.6' }
+    if (!(Clip-Hidden $App)) { throw 'Compare the same --background start state for 0.9.8 and 0.9.6' }
     Show-Fixture
     $probe=[ordered]@{beforeFallback=(Snapshot $App.Id 'before-Ctrl-Alt-V')}
     $probe.fallbackEvents=Send-Physical $backdrop.Handle 0x56 @(0xA2,0xA4) # VK_LCONTROL/VK_LMENU
@@ -317,17 +331,17 @@ try {
             Set-GeneratedText $labelA
             $flags = @($spec.Flags)
             if ($spec.Id -eq 'inno') { $flags += ('/DIR="' + $dir + '"') }
-            Complete-Setup (Start-Setup $spec.OldPath $flags) "$($spec.Id) public 0.9.7 install"
+            Complete-Setup (Start-Setup $spec.OldPath $flags) "$($spec.Id) public $versionOld install"
             $arpBefore=Assert-Arp $spec $versionOld $installed
             $report.oldArpVersion=$arpBefore.DisplayVersion
             $report.oldPeVersion=(Get-Item $installed).VersionInfo.FileVersion
             $oldApp=Installed-Process $installed
             if (!$oldApp) { $oldApp=Start-Process $installed -ArgumentList '--background' -PassThru }
             if (@($oldApp).Count -ne 1) { throw 'Multiple unexpected Clip background processes' }
-            Wait-Until { Test-Path -LiteralPath $history } '0.9.7 did not save generated text'
+            Wait-Until { Test-Path -LiteralPath $history } '0.9.8 did not save generated text'
             $oldHash=(Get-FileHash $history -Algorithm SHA256).Hash
             Set-GeneratedText $labelB
-            Wait-Until { (Get-FileHash $history -Algorithm SHA256).Hash -ne $oldHash } '0.9.7 did not persist the second generated record'
+            Wait-Until { (Get-FileHash $history -Algorithm SHA256).Hash -ne $oldHash } '0.9.8 did not persist the second generated record'
             $historyHash=(Get-FileHash $history -Algorithm SHA256).Hash
             $signature=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($history),0,8)
             if ($signature -ne 'BUFFER01') { throw 'Not the real encrypted history store' }
@@ -340,11 +354,11 @@ try {
                 $installer = Start-Setup (Resolve-Path -LiteralPath $spec.New).Path $flags
                 Start-Sleep -Milliseconds 450
                 Complete-Setup (Start-Setup $installed @('--exit')) 'Clip cooperative exit request'
-                Wait-Until { $oldApp.HasExited } '0.9.7 did not exit gracefully for Inno'
+                Wait-Until { $oldApp.HasExited } '0.9.8 did not exit gracefully for Inno'
             } else {
                 $installer = Start-Setup (Resolve-Path -LiteralPath $spec.New).Path $flags
             }
-            Complete-Setup $installer "$($spec.Id) 0.9.7 to $versionNew upgrade"
+            Complete-Setup $installer "$($spec.Id) 0.9.8 to $versionNew upgrade"
             Wait-Until { $oldApp.HasExited } 'Old Clip process never exited during upgrade'
             $arpAfter=Assert-Arp $spec $versionNew $installed
             if ($arpAfter.UninstallString -ne $arpBefore.UninstallString) { throw 'In-place ARP uninstall target changed' }

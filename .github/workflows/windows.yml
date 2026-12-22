@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  NATIVE_SETUP_REV: 0ba94c5078e3131b650c033aa9d762d8e1e13471
+  NATIVE_SETUP_REV: 9ebbd6aa9ae1c16f1a1c35e658d26b25cb5ff511
 jobs:
   test:
     runs-on: windows-latest
@@ -201,8 +201,8 @@ jobs:
           (Get-FileHash "dist/Clip-Setup-$version.exe").Hash | Set-Content checks/inno.sha256
           (Get-FileHash "dist/packages/Clip-Preview-Setup-$version-x64.exe").Hash | Set-Content checks/preview.sha256
           [ordered]@{
-            schema='native.binding.qa.v1'; source=$env:GITHUB_SHA; app_id='native.clip'; version=$version;
-            bridge='9e259f8dda250699f5ff937f9549b802e9d83e2e'; sdk='20a032efec294e3efb025d9d46b6d5470c52b8b6';
+            schema='native.binding.qa.v1'; source=$env:GITHUB_SHA; setup_sdk=$env:NATIVE_SETUP_REV; app_id='native.clip'; version=$version;
+            bridge='80cc2c43728a94cc52830760ac437de21b75ff17'; sdk='67d01a2783b73f288c7a04e0262c3ce936ded147';
             payloads=[ordered]@{
               inno=[ordered]@{exe='Buffer.exe'; exe_sha256=(Get-Content "$env:RUNNER_TEMP/clip-inno-engine.sha256" -Raw).Trim().ToLowerInvariant(); setup_sha256=(Get-Content checks/inno.sha256 -Raw).Trim().ToLowerInvariant()};
               'native-preview'=[ordered]@{exe='Buffer.exe'; exe_sha256=(Get-Content "$env:RUNNER_TEMP/clip-preview-engine.sha256" -Raw).Trim().ToLowerInvariant(); setup_sha256=(Get-Content checks/preview.sha256 -Raw).Trim().ToLowerInvariant()}
@@ -221,7 +221,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [inno, native-preview, locked-uninstaller]
+        include:
+          - {lane: inno, from: '0.9.5'}
+          - {lane: inno, from: '0.9.6'}
+          - {lane: inno, from: '0.9.7'}
+          - {lane: inno, from: '0.9.8'}
+          - {lane: native-preview, from: '0.9.7'}
+          - {lane: native-preview, from: '0.9.8'}
+          - {lane: locked-uninstaller, from: locked}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -241,6 +248,7 @@ jobs:
       - if: matrix.lane != 'locked-uninstaller'
         env:
           CLIP_REPLAY_LANE: ${{ matrix.lane }}
+          CLIP_UPGRADE_FROM: ${{ matrix.from }}
         run: |
           pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-published-upgrade.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -251,7 +259,7 @@ jobs:
       - uses: actions/upload-artifact@v5
         if: always()
         with:
-          name: aggregate-proof-${{ matrix.lane }}
+          name: aggregate-proof-${{ matrix.lane }}-${{ matrix.from }}
           path: |
             upgrade-evidence/*.json
             evidence/*.json
@@ -303,7 +311,7 @@ jobs:
       fail-fast: false
       matrix:
         lane: [inno, native-preview]
-        scenario: [clean, upgrade-current]
+        scenario: [clean, upgrade-current, upgrade-previous]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -347,8 +355,67 @@ jobs:
           path: binding-evidence/
           if-no-files-found: error
 
+  historical-upgrade:
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      max-parallel: 2
+      fail-fast: false
+      matrix:
+        previous: ['0.9.0', '0.9.1', '0.9.2', '0.9.3', '0.9.4', '0.9.5']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: candidate
+      - name: Upgrade untouched original in place, refuse modified or locked files, preserve user state
+        shell: pwsh
+        run: |
+          $v=(Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"').Matches[0].Groups[1].Value
+          ./scripts/qa-first-install.ps1 -Previous '${{ matrix.previous }}' -Version $v -Candidate "candidate/Clip-Preview-Setup-$v-x64.exe"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: historical-upgrade-${{ matrix.previous }}
+          path: nsis-upgrade.json
+          if-no-files-found: error
+
+  installed-images:
+    needs: test
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: candidate
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks
+      - name: Capture the installed history/grid and restore the second original PNG
+        shell: pwsh
+        run: |
+          $build=Get-Content 'checks/binding-build.json' -Raw | ConvertFrom-Json
+          $family=$build.payloads.'native-preview'
+          $candidate="candidate/Clip-Preview-Setup-$($build.version)-x64.exe"
+          pwsh -NoLogo -NoProfile -STA -File ./scripts/qa-released-window.ps1 -Version $build.version -SetupSha256 $family.setup_sha256 -EngineSha256 $family.exe_sha256 -Candidate $candidate
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: installed-clip-images
+          path: released-ui/
+          if-no-files-found: warn
+
   preview:
-    needs: [test, gate, shortcut-consent, installed-binding]
+    needs: [test, gate, shortcut-consent, installed-binding, installed-images, historical-upgrade]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -386,7 +453,7 @@ jobs:
                 (.assets | map(.name)) as $names
                 | ($names | index($n)) != null
                   and ($names | index($n + ".sha256")) != null;
-              (.isDraft | not) and installer($preview) and (.isPrerelease or installer($stable))
+              (.isDraft | not) and (.isPrerelease | not) and installer($preview) and installer($stable)
             ' "$RUNNER_TEMP/existing.json"
             echo "Version already published. Existing metadata and files kept."
             exit 0

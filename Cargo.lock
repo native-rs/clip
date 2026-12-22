@@ -2818,9 +2818,10 @@ dependencies = [
 [[package]]
 name = "native-bridge"
 version = "0.1.0"
-source = "git+https://github.com/native-rs/bridge?rev=9e259f8dda250699f5ff937f9549b802e9d83e2e#9e259f8dda250699f5ff937f9549b802e9d83e2e"
+source = "git+https://github.com/native-rs/bridge?rev=80cc2c43728a94cc52830760ac437de21b75ff17#80cc2c43728a94cc52830760ac437de21b75ff17"
 dependencies = [
- "native-contracts 0.1.0 (git+https://github.com/native-rs/bridge?rev=9e259f8dda250699f5ff937f9549b802e9d83e2e)",
+ "native-contracts",
+ "native-window-chrome",
  "serde_json",
  "thiserror",
  "windows-sys 0.59.0",
@@ -2829,27 +2830,7 @@ dependencies = [
 [[package]]
 name = "native-contracts"
 version = "0.1.0"
-source = "git+https://github.com/native-rs/sdk?rev=0ba94c5078e3131b650c033aa9d762d8e1e13471#0ba94c5078e3131b650c033aa9d762d8e1e13471"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "native-contracts"
-version = "0.1.0"
-source = "git+https://github.com/native-rs/sdk?rev=20a032efec294e3efb025d9d46b6d5470c52b8b6#20a032efec294e3efb025d9d46b6d5470c52b8b6"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "native-contracts"
-version = "0.1.0"
-source = "git+https://github.com/native-rs/bridge?rev=9e259f8dda250699f5ff937f9549b802e9d83e2e#9e259f8dda250699f5ff937f9549b802e9d83e2e"
+source = "git+https://github.com/native-rs/sdk?rev=67d01a2783b73f288c7a04e0262c3ce936ded147#67d01a2783b73f288c7a04e0262c3ce936ded147"
 dependencies = [
  "serde",
  "serde_json",
@@ -2876,11 +2857,19 @@ dependencies = [
 [[package]]
 name = "native-ui"
 version = "1.0.0"
-source = "git+https://github.com/native-rs/sdk?rev=574731e9dc90ef4985a619110fac1a3755969201#574731e9dc90ef4985a619110fac1a3755969201"
+source = "git+https://github.com/native-rs/sdk?rev=67d01a2783b73f288c7a04e0262c3ce936ded147#67d01a2783b73f288c7a04e0262c3ce936ded147"
 dependencies = [
  "gpui",
  "serde_json",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "native-window-chrome"
+version = "0.1.0"
+source = "git+https://github.com/native-rs/sdk?rev=67d01a2783b73f288c7a04e0262c3ce936ded147#67d01a2783b73f288c7a04e0262c3ce936ded147"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4048,7 +4037,7 @@ dependencies = [
 
 [[package]]
 name = "rust-clipboard"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -4058,8 +4047,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "native-bridge",
- "native-contracts 0.1.0 (git+https://github.com/native-rs/sdk?rev=0ba94c5078e3131b650c033aa9d762d8e1e13471)",
- "native-contracts 0.1.0 (git+https://github.com/native-rs/sdk?rev=20a032efec294e3efb025d9d46b6d5470c52b8b6)",
+ "native-contracts",
  "native-ui",
  "raw-window-handle",
  "semver",

@@ -2985,7 +2985,7 @@ dependencies = [
 [[package]]
 name = "native-ui"
 version = "1.0.0"
-source = "git+https://github.com/native-rs/sdk?rev=574731e9dc90ef4985a619110fac1a3755969201#574731e9dc90ef4985a619110fac1a3755969201"
+source = "git+https://github.com/native-rs/sdk?rev=67d01a2783b73f288c7a04e0262c3ce936ded147#67d01a2783b73f288c7a04e0262c3ce936ded147"
 dependencies = [
  "gpui",
  "serde_json",
