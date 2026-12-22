@@ -1,46 +1,30 @@
-name: Inventory exact historical Clip installation
+name: Direct original-install upgrade (isolated read-only gate)
 on:
   push:
     branches: ['qa/clip-original-nsis-inventory']
   workflow_dispatch:
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 jobs:
-  inventory:
+  upgrade:
     runs-on: windows-2025
-    timeout-minutes: 7
+    timeout-minutes: 10
     strategy:
+      max-parallel: 2
       fail-fast: false
-      matrix: { copy: [first, repeat], old: ['0.9.0','0.9.1'] }
+      matrix: {previous: ['0.9.0','0.9.1']}
     steps:
-      - name: Install original public NSIS in fresh Windows profile, then record read-only identities
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner only' }
-          $dir=Join-Path $env:LOCALAPPDATA 'Programs/native/Clip Preview'
-          $arp='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\native.Clip.Preview_is1'
-          if ((Test-Path $dir) -or (Test-Path $arp)) { throw 'Not an empty install' }
-          $v='${{ matrix.old }}';$asset="Clip-Preview-Setup-$v-x64.exe"
-          $url="https://github.com/native-rs/clip/releases/download/v$v/$asset"
-          $setup=Join-Path $env:RUNNER_TEMP $asset
-          Invoke-WebRequest $url -OutFile $setup -TimeoutSec 90
-          $sha=(Get-FileHash $setup).Hash.ToLowerInvariant()
-          $expected=if ($v -eq '0.9.0') {'0e17b4e4f32586889966184384ec19163ca3b64cee514cab87f7520c60605379'} else {'f96b6234e697a92261405829180adb84e673994d6ae36249868f7903af797eff'}
-          if ($sha -cne $expected) {throw 'Not official old package'}
-          $p=Start-Process $setup -ArgumentList '/S' -PassThru
-          $null=$p.Handle
-          if (!$p.WaitForExit(90000) -or $p.ExitCode -ne 0) {throw 'Original installer failed'}
-          if(!(Test-Path -LiteralPath $dir) -or !(Test-Path -LiteralPath $arp)){throw 'Missing expected native Clip installation'}
-          $files=@(Get-ChildItem -LiteralPath $dir -File -Force|Sort-Object Name|%{[ordered]@{name=$_.Name;bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()}})
-          $reg=[ordered]@{}; $key=Get-Item -LiteralPath $arp
-          foreach($name in $key.GetValueNames()|Sort-Object){$reg[$name]=[ordered]@{type=$key.GetValueKind($name).ToString();value=$key.GetValue($name)}}
-          $shell=New-Object -ComObject WScript.Shell
-          $links=@("$env:APPDATA\Microsoft\Windows\SendTo\Clip Preview.lnk","$env:APPDATA\Microsoft\Windows\Start Menu\Programs\native.\Clip Preview.lnk")|%{if(Test-Path -LiteralPath $_){$s=$shell.CreateShortcut($_);[ordered]@{file=$_;target=$s.TargetPath;arguments=$s.Arguments}}}
-          $marker=Join-Path $env:LOCALAPPDATA 'native/components/native.clip.path'
-          $receipt=[ordered]@{source=$url;setupSha256=$sha;profile=$env:LOCALAPPDATA;arp=$reg;files=$files;links=$links;marker=$(if(Test-Path $marker){[IO.File]::ReadAllText($marker)}else{$null});os=(Get-CimInstance Win32_OperatingSystem).Caption}
-          $receipt|ConvertTo-Json -Depth 10|Tee-Object -FilePath 'clip-legacy.json'
-      - uses: actions/upload-artifact@v5
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v6
         with:
-          name: clip-legacy-${{ matrix.old }}-${{ matrix.copy }}
-          path: clip-legacy.json
-          if-no-files-found: error
+          name: preview-setup
+          run-id: 50990128861
+          github-token: ${{ github.token }}
+          path: candidate
+      - run: ./scripts/qa-first-install.ps1 -Previous '${{ matrix.previous }}' -Version '0.9.9' -Candidate 'candidate/Clip-Preview-Setup-0.9.9-x64.exe'
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: first-install-receipt-${{ matrix.previous }}
+          path: nsis-upgrade.json
+          if-no-files-found: warn
