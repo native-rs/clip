@@ -19,7 +19,7 @@ public static class ClipReleaseFrame {
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref Point p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint button,UIntPtr extra);
-  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,IntPtr title);
 }
 '@
 function Await($condition,$why) {
@@ -96,7 +96,8 @@ ExecWait $installer '/silent'
 if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $EngineSha256 -or (Get-Item $exe).VersionInfo.ProductVersion -ne $Version){throw 'Installed PE differs'}
 try {
   $app=Start-Process $exe -ArgumentList '--background' -PassThru
-  Await { [ClipReleaseFrame]::FindWindow('Buffer.Clipboard.Panel',$null) -ne [IntPtr]::Zero } 'ordinary installed controller'
+  Write-Host "Started ordinary installed Buffer.exe PID=$($app.Id)"
+  Await { if ($app.HasExited){throw "Installed process exited before controller, $($app.ExitCode)"}; [ClipReleaseFrame]::FindWindow('Buffer.Clipboard.Panel',[IntPtr]::Zero) -ne [IntPtr]::Zero } 'ordinary installed controller'
   Start-Sleep -Milliseconds 900
   [Windows.Forms.Clipboard]::SetText('Проверить подписи к схеме');Start-Sleep -Milliseconds 650
   FixturePicture $true;FixturePicture $false
