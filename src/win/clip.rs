@@ -278,17 +278,14 @@ pub fn preview(payload: &Payload) -> Option<Preview> {
         bmp.extend_from_slice(dib);
         decode_image(&bmp, image::ImageFormat::Bmp)
     })?;
-    // Never enlarge: shrink until one side fits the preview frame, then keep the middle.
+    // Scale down within both limits. The preview is disposable; the original
+    // PNG/DIB bytes in history are never resized, re-encoded, or replaced.
     let (width, height) = (image.width(), image.height());
-    let scale = (768. / width as f32).max(432. / height as f32).min(1.);
-    let small = image.thumbnail_exact(
-        ((width as f32 * scale).round() as u32).max(1),
-        ((height as f32 * scale).round() as u32).max(1),
-    );
-    let (wide, tall) = (small.width().min(768), small.height().min(432));
-    let thumb = small
-        .crop_imm((small.width() - wide) / 2, (small.height() - tall) / 2, wide, tall)
-        .to_rgba8();
+    let thumb = if width <= 768 && height <= 432 {
+        image.into_rgba8()
+    } else {
+        image.thumbnail(768, 432).into_rgba8()
+    };
     let mut encoded = Vec::new();
     image::codecs::png::PngEncoder::new(&mut encoded)
         .write_image(
@@ -299,8 +296,8 @@ pub fn preview(payload: &Payload) -> Option<Preview> {
         )
         .ok()?;
     Some(Preview {
-        width: image.width(),
-        height: image.height(),
+        width,
+        height,
         data: format!("data:image/png;base64,{}", STANDARD.encode(encoded)),
     })
 }
@@ -313,4 +310,35 @@ fn decode_image(data: &[u8], format: image::ImageFormat) -> Option<image::Dynami
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
     reader.decode().ok()
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+
+    #[test]
+    fn png_previews_preserve_all_four_edges_and_original_bytes() {
+        for (w, h) in [(1600, 200), (150, 1200), (420, 238), (12, 8)] {
+            let colors = [[248, 32, 63, 255], [3, 104, 35, 255], [35, 22, 185, 255], [192, 34, 102, 255]];
+            let img = RgbaImage::from_fn(w, h, |x, y| {
+                Rgba(colors[(x >= w/2) as usize + 2 * (y >= h/2) as usize])
+            });
+            let mut original = std::io::Cursor::new(Vec::new());
+            DynamicImage::ImageRgba8(img).write_to(&mut original, ImageFormat::Png).unwrap();
+            let original = original.into_inner();
+            let payload = Payload(vec![Format { kind: Kind::Png, bytes: original.clone() }]);
+            let p = preview(&payload).unwrap();
+            assert_eq!((p.width, p.height), (w, h));
+            assert_eq!(payload.format(Kind::Png), Some(original.as_slice()));
+            let data = STANDARD.decode(p.data.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+            let thumb = image::load_from_memory_with_format(&data, ImageFormat::Png).unwrap().to_rgba8();
+            let (ww, hh) = thumb.dimensions();
+            assert!(ww <= 768 && hh <= 432 && ww <= w && hh <= h);
+            assert!((ww as i64*h as i64-hh as i64*w as i64).abs() <= w.max(h) as i64);
+            for (i,(x,y)) in [(0,0), (ww-1,0), (0,hh-1), (ww-1,hh-1)].into_iter().enumerate() {
+                assert_eq!(thumb.get_pixel(x,y).0, colors[i]);
+            }
+        }
+    }
 }

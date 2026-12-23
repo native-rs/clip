@@ -234,8 +234,12 @@ try {
     $scale = $before.dpi / 96.0
     $x = $before.client.x + [int](180*$scale)
     $y = $before.client.y + [int](22*$scale)
-    $dx = -[int](112*$scale)
-    $dy = -[int](78*$scale)
+    # At 150% 420x440 DIP can fill most of the runner's display height.
+    # Stay on the same monitor so restoring a valid saved position is comparable.
+    $work=[Windows.Forms.Screen]::FromHandle($hwnd).WorkingArea
+    $dx = -[Math]::Min([int](112*$scale), [Math]::Max(0,$before.outer.x-$work.Left-16))
+    $dy = -[Math]::Min([int](78*$scale), [Math]::Max(0,$before.outer.y-$work.Top-16))
+    if ([Math]::Abs($dx)+[Math]::Abs($dy) -lt 24) {throw 'The test monitor has no room for the drag gesture'}
 
     Save-EdgeFrame $before 'before'
     Move-Cursor $hwnd $x $y

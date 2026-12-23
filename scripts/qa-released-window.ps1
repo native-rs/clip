@@ -63,7 +63,7 @@ function Await($condition,$why) {
   throw "Timed out: $why"
 }
 function ExecWait($file,$arguments) {
-  $p=Start-Process $file -ArgumentList $arguments -PassThru
+  $p=if ($arguments) {Start-Process $file -ArgumentList $arguments -PassThru} else {Start-Process $file -PassThru}
   try {$null=$p.Handle; if (!$p.WaitForExit(90000) -or $p.ExitCode -ne 0) {throw "Process failed: $file"} } finally {$p.Dispose()}
 }
 function FixturePicture([bool]$warm) {
@@ -166,7 +166,9 @@ try {
     $png=[IO.MemoryStream]::new($raw);$im=[Drawing.Bitmap]::new($png)
     try {$p=$im.GetPixel(2,2); return $im.Width -eq 420 -and $im.Height -eq 238 -and $p.R -eq 238 -and $p.G -eq 213 -and $p.B -eq 167} finally {$im.Dispose();$png.Dispose()}
   } 'second picture actually restored by Right/Enter'
-  @{version=$Version;source=$sourceKind;asset=$link;setup=$SetupSha256;installedExe=$EngineSha256;runtime=(Get-ComputerInfo -Property OsName).OsName;standalone=$true;realClipboardFixture=$true;twoColumnsAndArrowRestore=$true} | ConvertTo-Json | Set-Content (Join-Path $out 'evidence.json') -Encoding utf8NoBOM
+  . "$PSScriptRoot/qa-full-thumbnails.ps1"
+  $full=@(Test-FullThumbnails)
+  @{version=$Version;source=$sourceKind;asset=$link;setup=$SetupSha256;installedExe=$EngineSha256;runtime=(Get-ComputerInfo -Property OsName).OsName;standalone=$true;realClipboardFixture=$true;twoColumnsAndArrowRestore=$true;fullPreview=$full} | ConvertTo-Json | Set-Content (Join-Path $out 'evidence.json') -Encoding utf8NoBOM
 } finally {
   if(Test-Path $exe){ExecWait $exe '--exit'}
   if($app){[void]$app.WaitForExit(7000)}
