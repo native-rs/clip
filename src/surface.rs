@@ -510,13 +510,24 @@ impl Desktop {
                 .when(Self::focus_visible(&self.more_focus, w), |d| d.child(focus_ring(self.theme))),
             );
         }
-        head.child(self.tool(
+        let head = head.child(self.tool(
             "close",
             glyph!("dismiss"),
             "Закрыть · Esc",
             json!({"action":"close"}),
             cx,
-        ))
+        ));
+        #[cfg(windows)]
+        let head = {
+            let hwnd = self.hwnd;
+            let title_index = usize::from(prefs); // settings inserts Back immediately before the title
+            let menu_open = self.local["more"] == true;
+            head.on_children_prepainted(move |children, w, _| {
+                let title = if menu_open { None } else { children.get(title_index).copied() };
+                crate::desktop::set_caption_rect(hwnd, title, w.scale_factor());
+            })
+        };
+        head
     }
 
     fn more_menu(&self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {

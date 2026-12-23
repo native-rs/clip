@@ -257,6 +257,19 @@ unsafe extern "system" fn subclass(
     _: usize,
 ) -> LRESULT {
     unsafe {
+        if msg == WM_NCHITTEST {
+            // GPUI's cached drag target may lag a rapid move/click. Ask the
+            // actual rendered title rectangle about this signed *screen* point.
+            let mut point = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+            let mut client: RECT = zeroed();
+            if ScreenToClient(hwnd, &mut point) != 0 && GetClientRect(hwnd, &mut client) != 0
+                && point.x >= 0 && point.x < client.right && point.y >= 0 && point.y < client.bottom
+            {
+                if let Some(drag) = crate::desktop::caption_at(hwnd as usize, GetDpiForWindow(hwnd), point.x, point.y) {
+                    return if drag { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT };
+                }
+            }
+        }
         if msg == EXIT {
             with_app(|app| app.shutdown());
             RemoveWindowSubclass(hwnd, Some(subclass), id);

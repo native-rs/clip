@@ -30,6 +30,7 @@ public static class ClipConsentQa {
     static IntPtr hook;
     const uint Tag=0x6E617469;
     public static int VDown,VUp;
+    public static int PointerSettleMs=120; // only an unmodified historical installer needs hover to settle
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SetWindowsHookEx(int type,Proc proc,IntPtr module,uint thread);
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr wp,IntPtr lp);
@@ -74,13 +75,19 @@ public static class ClipConsentQa {
         for(int i=mods.Length-1;i>=0;--i) items.Add(Keyboard(mods[i],true));
         Emit(items.ToArray());
     }
+    public static void HoverTitle(IntPtr hwnd) {
+        double scale=GetDpiForWindow(hwnd)/96.0;
+        var pt=new Point{x=(int)Math.Round(150*scale),y=(int)Math.Round(22*scale)};
+        if(!ClientToScreen(hwnd,ref pt) || !SetCursorPos(pt.x,pt.y)) throw new Win32Exception();
+        System.Threading.Thread.Sleep(150); // seed the old drag hover deliberately
+    }
     public static void Click(IntPtr hwnd,int xFromRight,int y) {
         Rect rect; if(!GetClientRect(hwnd,out rect)) throw new Win32Exception();
         double scale=GetDpiForWindow(hwnd)/96.0; if(scale==0) throw new Win32Exception();
         var pt=new Point{x=rect.r-(int)Math.Round(scale*xFromRight),y=(int)Math.Round(scale*y)};
         if(!ClientToScreen(hwnd,ref pt) || !SetCursorPos(pt.x,pt.y)) throw new Win32Exception();
         // In Settings the pointer starts over the caption; let the window see it enter the client area first.
-        System.Threading.Thread.Sleep(120);
+        if (PointerSettleMs > 0) System.Threading.Thread.Sleep(PointerSettleMs);
         Emit(new Input[]{new Input{kind=0,device=new Device{mouse=new Mouse{flags=2}}},new Input{kind=0,device=new Device{mouse=new Mouse{flags=4}}}});
     }
 }
@@ -187,6 +194,7 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
     $hwnd=[ClipConsentQa]::GetForegroundWindow()
     if(!(Is-ClipForeground)){throw 'Expected actual panel focused before settings'}
     if(!$AlreadyInSettings){
+        if ([ClipConsentQa]::PointerSettleMs -eq 0) {[ClipConsentQa]::HoverTitle($hwnd)}
         [ClipConsentQa]::Click($hwnd,62,22)
         Start-Sleep -Milliseconds 250
         [ClipConsentQa]::Chord(0x23,@()) # End selects Preferences in the actual menu
@@ -194,6 +202,7 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
         Start-Sleep -Milliseconds 500
     }
     # Public predecessors keep their own Settings layout.
+    if ([ClipConsentQa]::PointerSettleMs -eq 0) {[ClipConsentQa]::HoverTitle($hwnd)}
     if($Predecessor){[ClipConsentQa]::Click($hwnd,35,69)}else{[ClipConsentQa]::Click($hwnd,36,93)}
     if($LegacyFormat){
         Await { (Test-Path -LiteralPath $legacy -PathType Leaf) -eq (!$Enabled) } "Legacy Settings did not save off=$(!$Enabled)"
@@ -246,6 +255,9 @@ try {
         $consent=(Get-Item -LiteralPath $choice).CreationTimeUtc
         Exit-Clip
     }
+    # For the candidate, move and press immediately, as a user can. The popup
+    # must resolve caption vs switch against this event, not an earlier frame.
+    [ClipConsentQa]::PointerSettleMs=0
     Run-Setup $setup $setupArgs
     $engine=Get-Item -LiteralPath $exe
     $engineBytes=$engine.Length
