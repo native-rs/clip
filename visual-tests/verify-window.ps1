@@ -100,6 +100,17 @@ function Read-Chrome([IntPtr]$hwnd) {
         [ClipChromeSmoke]::Hits($hwnd,$l,$b)
         [ClipChromeSmoke]::Hits($hwnd,$r,$b)
     )
+    # Outside the left/right/bottom faces, not just the four corners. This
+    # detects a second visible plate even when the HWND does not intercept it.
+    $fringe = @(
+        foreach ($d in @(1,4,8)) {
+            foreach ($q in @(0.25,0.5,0.75)) {
+                Read-Pixel ($l-$d) ($t+[int](($b-$t)*$q))
+                Read-Pixel ($r+$d) ($t+[int](($b-$t)*$q))
+                Read-Pixel ($l+[int](($r-$l)*$q)) ($b+$d)
+            }
+        }
+    ) | ForEach-Object { [pscustomobject]@{rgb='{0:x8}' -f $_.ToArgb(); showsBackdrop=($_.G -gt ($_.R+10) -and $_.B -gt ($_.R+15))} }
     $leftHit = [ClipChromeSmoke]::Hits($hwnd,$client.x-2,$client.y+[int]($client.height/2))
     $rightHit = [ClipChromeSmoke]::Hits($hwnd,$client.x+$client.width+1,$client.y+[int]($client.height/2))
     $bottomHit = [ClipChromeSmoke]::Hits($hwnd,$client.x+[int]($client.width/2),$client.y+$client.height+1)
@@ -111,7 +122,7 @@ function Read-Chrome([IntPtr]$hwnd) {
         dwm = if ($hasFrame) { @($dwm.left,$dwm.top,$dwm.right,$dwm.bottom) } else { $null }
         regionRelativeToOuter = if ($regionKind -ne 0) { @($region.left,$region.top,$region.right,$region.bottom) } else { $null }
         footerBottomColors = $footerBottomColors
-        corners = $corners
+        corners = $corners; fringe = $fringe
         clipInterceptsRoundedCorners = $cornerHit
         clipInterceptsOutsideClient = @($leftHit,$rightHit,$bottomHit)
     }
@@ -273,6 +284,9 @@ try {
     }
     if ($RequireClientFit) {
         foreach ($sample in @($before,$after,$reopened)) {
+            if (@($sample.fringe | Where-Object { !$_.showsBackdrop }).Count) {
+                throw "A solid strip covers the desktop outside Clip at $($sample.dpi) DPI"
+            }
             foreach ($k in @('x','y','width','height')) {
                 if ($sample.outer.$k -ne $sample.client.$k) {
                     throw "Unpainted system frame at ${k}: client $($sample.client.$k), outer $($sample.outer.$k), dpi $($sample.dpi)"

@@ -240,8 +240,10 @@ jobs:
           - {lane: inno, from: '0.9.6'}
           - {lane: inno, from: '0.9.7'}
           - {lane: inno, from: '0.9.8'}
+          - {lane: inno, from: '0.9.9'}
           - {lane: native-preview, from: '0.9.7'}
           - {lane: native-preview, from: '0.9.8'}
+          - {lane: native-preview, from: '0.9.9'}
           - {lane: locked-uninstaller, from: locked}
     steps:
       - uses: actions/checkout@v6
@@ -325,7 +327,7 @@ jobs:
       fail-fast: false
       matrix:
         lane: [inno, native-preview]
-        scenario: [clean, upgrade-current, upgrade-previous]
+        scenario: [clean, upgrade-current, upgrade-previous, upgrade-099]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -428,8 +430,58 @@ jobs:
           path: released-ui/
           if-no-files-found: warn
 
+  win11-panel:
+    needs: test
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: candidate
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks
+      - name: Check packaged x64 resident on Windows 11 ARM64 (emulated application)
+        shell: pwsh
+        run: |
+          $build=Get-Content 'checks/binding-build.json' -Raw | ConvertFrom-Json
+          $family=$build.payloads.'native-preview'
+          $installer=(Resolve-Path "candidate/Clip-Preview-Setup-$($build.version)-x64.exe").Path
+          if((Get-FileHash $installer -Algorithm SHA256).Hash -ine $family.setup_sha256){throw 'Wrong packaged installer'}
+          $os=Get-CimInstance Win32_OperatingSystem
+          if($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000){throw 'This is not Windows 11 client'}
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs/native/Clip Preview'
+          if(Test-Path $dir){throw 'Not a clean runner'}
+          $p=Start-Process $installer -ArgumentList '/silent' -PassThru -Wait
+          if($p.ExitCode){throw "Installer exit: $($p.ExitCode)"}
+          $exe=Join-Path $dir 'Buffer.exe'
+          if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $family.exe_sha256){throw 'Wrong installed x64 executable'}
+          try {
+            foreach($theme in 'light','dark'){
+              ./visual-tests/verify-window.ps1 -Executable $exe -Theme $theme -RequireClientFit -InstalledResident -OutputDirectory 'target/win11-arm'
+            }
+            @{os=$os.Caption;build=$os.BuildNumber;hostArch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString();applicationArch='x64';installedSHA256=$family.exe_sha256} |
+              ConvertTo-Json | Set-Content 'target/win11-arm/host.json'
+          } finally {
+            $p=Start-Process "$dir/Uninstall.exe" -ArgumentList '/silent' -PassThru -Wait
+            if($p.ExitCode){throw 'Clean-up failed'}
+          }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: win11-arm-installed-clip-panel
+          path: |
+            target/win11-arm/*.png
+            target/win11-arm/*.json
+          if-no-files-found: warn
+
   preview:
-    needs: [test, gate, shortcut-consent, installed-binding, installed-images, historical-upgrade]
+    needs: [test, gate, shortcut-consent, installed-binding, installed-images, historical-upgrade, win11-panel]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

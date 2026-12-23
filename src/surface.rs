@@ -635,10 +635,11 @@ impl Desktop {
                 line(
                     "Открывать по Win + V".into(),
                     match settings["win_v_state"].as_str() {
-                        Some("clip") => "Сочетание открывает Clip",
+                        Some("clip") => "Win + V назначено Clip",
                         Some("disabled") => "Win + V у Windows. Связь выключена в Hub",
+                        Some("unknown") => "Состояние связи не читается. Win + V не назначено",
                         Some("unavailable") => "Не удалось включить. Открой Clip из меню «Пуск»",
-                        _ => "Сейчас открывается журнал Windows",
+                        _ => "Clip не перехватывает сочетание",
                     },
                 )
                 .child(switch("win_v", "win_v", cx)),

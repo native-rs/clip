@@ -201,7 +201,7 @@ pub fn run() {
                         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                         b'B' as u32,
                     ) != 0;
-                    let _ = app.reconcile_windows_binding(integration::requested().unwrap_or(false));
+                    let _ = app.reconcile_windows_binding(integration::requested());
                 }
                 APP.with(|state| *state.borrow_mut() = Some(app));
                 if !demo {
@@ -232,7 +232,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     // The proxy and App share the GUI thread. Reconcile here and return the actual
     // result; merely posting a command to the GPUI window is not an acknowledgement.
     if let Some(result) = integration::handle(msg, wp, lp, |enabled| {
-        with_app(|app| app.reconcile_windows_binding(enabled)).flatten()
+        with_app(|app| app.reconcile_windows_binding(Some(enabled))).flatten()
     }) {
         return result;
     }
@@ -481,7 +481,7 @@ impl App {
         unsafe {
             match msg {
                 OPEN if wp != 0 && (self.hook.is_null() || lparam_expired(lp)) => (),
-                OPEN if wp != 0 && IsWindowVisible(self.hwnd) != 0 => self.hide(true),
+                OPEN if wp != 0 && self.visible() => self.hide(true),
                 OPEN => self.show(),
                 DISMISS
                     if !self.demo
@@ -548,7 +548,7 @@ impl App {
                     self.capture();
                 }
                 WM_HOTKEY if wp as i32 == OPEN_KEY => {
-                    if IsWindowVisible(self.hwnd) != 0 {
+                    if self.visible() {
                         self.hide(true);
                     } else {
                         self.show();
@@ -643,7 +643,7 @@ impl App {
     }
 
     fn visible(&self) -> bool {
-        (unsafe { IsWindowVisible(self.hwnd) }) != 0
+        unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 }
     }
 
     fn show(&mut self) {
@@ -664,6 +664,11 @@ impl App {
                 };
             }
             self.status = "";
+            if !self.demo {
+                // Retry a failed registration or an unreadable local integration
+                // preference on an explicit reopen, never by polling or inventing consent.
+                let _ = self.reconcile_windows_binding(integration::requested());
+            }
             if !self.demo && !self.paused && self.sequence != GetClipboardSequenceNumber() {
                 self.clip_retries = 0;
                 self.capture();
@@ -695,7 +700,7 @@ impl App {
             if self.demo && std::env::var_os("BUFFER_TEST_REPORT").is_some() {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             } else {
-                ShowWindow(self.hwnd, SW_SHOW);
+                ShowWindow(self.hwnd, if IsIconic(self.hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
                 // STARTF_USESHOWWINDOW can swallow the first explicit show of
                 // a resident app that was launched hidden. Do not change the
                 // background launch; recover only in response to an open request.
@@ -931,7 +936,7 @@ impl App {
 
     fn reconcile_windows_binding(
         &mut self,
-        enabled: bool,
+        enabled: Option<bool>,
     ) -> Option<native_bridge::integration_binding::Binding> {
         use native_bridge::integration_binding::Binding;
         if self.demo {
@@ -939,9 +944,11 @@ impl App {
         }
         // Settings show the saved consent, not the temporarily suppressed binding.
         self.win_v = consent::allows_win_v(&store::directory());
-        let outcome = if !enabled || !self.win_v {
+        let outcome = if enabled != Some(true) || !self.win_v {
             disable_hook(&mut self.hook);
-            self.status = if self.win_v {
+            self.status = if self.win_v && enabled.is_none() {
+                "Не удалось прочитать состояние связи. Win + V не назначено."
+            } else if self.win_v {
                 "Связь выключена: Win + V остаётся Windows."
             } else {
                 ""
@@ -962,6 +969,7 @@ impl App {
         self.win_v_state = match outcome {
             Some(Binding::Owned) => "clip",
             _ if !self.win_v => "windows",
+            _ if enabled.is_none() => "unknown",
             Some(Binding::NotOwned) => "disabled",
             _ => "unavailable",
         };
@@ -976,7 +984,7 @@ impl App {
         match setting {
             WinV if !self.demo => {
                 if consent::set_win_v(&store::directory(), !self.win_v).is_ok() {
-                    let _ = self.reconcile_windows_binding(integration::requested().unwrap_or(false));
+                    let _ = self.reconcile_windows_binding(integration::requested());
                 } else {
                     self.status = "Не удалось изменить горячую клавишу";
                     self.redraw();

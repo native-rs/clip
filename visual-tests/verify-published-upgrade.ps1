@@ -6,7 +6,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 if ($env:BUFFER_TEST_DIR) { throw 'Fixture must use the real installed app profile, not a test override' }
 $versionOld = $env:CLIP_UPGRADE_FROM
-if ($versionOld -notin '0.9.5','0.9.6','0.9.7','0.9.8') { throw 'Unknown published upgrade baseline' }
+if ($versionOld -notin '0.9.5','0.9.6','0.9.7','0.9.8','0.9.9') { throw 'Unknown published upgrade baseline' }
 $versionNew = (Get-Content 'checks/version.txt' -Raw).Trim()
 if ($versionNew -notmatch '^\d+\.\d+\.\d+$' -or [version]$versionNew -le [version]$versionOld) { throw 'Expected a version newer than the public compatibility fixture' }
 $arpRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -28,6 +28,11 @@ $specs = @(
         New="dist/packages/Clip-Preview-Setup-$versionNew-x64.exe"; NewSha=(Get-Content 'checks/preview.sha256' -Raw).Trim(); Uninstall='Uninstall.exe'; Flags=@('/silent')
     }
 )
+if ($versionOld -eq '0.9.9') {
+    foreach ($s in $specs) {$s.Old=$s.Old.Replace('0.9.8','0.9.9')}
+    $specs[0].OldSha='e647eeda0889e64f675ffea333acb5f3df40c8d17901d8b66e041e6233e90be4'
+    $specs[1].OldSha='c20117c8e910a037913f87cccf65cae86dce2ebce2962dc21abb96fe7a1b2ce2'
+}
 if ($versionOld -eq '0.9.7') {
     foreach ($s in $specs) {
         $s.Old=$s.Old.Replace('0.9.8','0.9.7')
@@ -388,7 +393,7 @@ try {
             if ($signature -ne 'BUFFER01') { throw 'Not the real encrypted history store' }
             $report.baseline=Probe-Hotkeys $oldApp $installed
             $oldApp=Ensure-Background $oldApp $installed
-            if ($versionOld -eq '0.9.8') {
+            if ($versionOld -in '0.9.8','0.9.9') {
                 $report.publishedOldHistoryBaseline=Test-OldHistoryBaseline $oldApp $installed $labelA $labelB
                 if (!$report.publishedOldHistoryBaseline.matched) { throw 'Already unable to recall generated A on the previously published old app before upgrade' }
                 # Restore B via normal clipboard notification while old Clip is still listening.

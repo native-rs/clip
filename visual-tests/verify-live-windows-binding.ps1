@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][ValidateSet('inno','native-preview')][string]$Family,
       [Parameter(Mandatory)][string]$Probe,
-      [ValidateSet('clean','upgrade-current','upgrade-previous')][string]$Scenario='clean')
+      [ValidateSet('clean','upgrade-current','upgrade-previous','upgrade-099')][string]$Scenario='clean')
 $ErrorActionPreference='Stop'
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable Windows fixture only'}
 $Probe=(Resolve-Path $Probe).Path
@@ -36,6 +36,8 @@ public static class ClipConsentQa {
     [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,Input[] inputs,int size);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int cmd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -128,6 +130,11 @@ $oldVersion=if ($Scenario -eq 'upgrade-previous') {'0.9.7'} else {'0.9.8'}
 if ($oldVersion -eq '0.9.7') {
     $oldAsset=$oldAsset.Replace('0.9.8','0.9.7')
     $oldHash=if ($Family -eq 'inno') {'c7c05d7abf6138c220a786d67822069cd65d3b3eefcd95efa800e920252a4a61'} else {'b133ce508b1912244e7c0c69625ae7b4a63dbfefe08697d6e4f962b5f9885da0'}
+}
+if ($Scenario -eq 'upgrade-099') {
+    $oldVersion='0.9.9'
+    $oldAsset=$oldAsset.Replace('0.9.8',$oldVersion)
+    $oldHash=if ($Family -eq 'inno') {'e647eeda0889e64f675ffea333acb5f3df40c8d17901d8b66e041e6233e90be4'} else {'c20117c8e910a037913f87cccf65cae86dce2ebce2962dc21abb96fe7a1b2ce2'}
 }
 $exe=Join-Path $dir 'Buffer.exe'
 if((Get-FileHash $setup -Algorithm SHA256).Hash -ine $sum){ throw 'Unexpected installer bytes' }
@@ -226,15 +233,15 @@ try {
     if ($upgrading) {
         $old=Join-Path $env:RUNNER_TEMP $oldAsset
         Invoke-WebRequest "https://github.com/native-rs/clip/releases/download/v$oldVersion/$oldAsset" -OutFile $old -TimeoutSec 90
-        if ((Get-FileHash $old -Algorithm SHA256).Hash -ine $oldHash) {throw 'Wrong public v0.9.8 setup'}
+        if ((Get-FileHash $old -Algorithm SHA256).Hash -ine $oldHash) {throw "Wrong public v$oldVersion setup"}
         Run-Setup $old $setupArgs
-        if ((Get-Item $exe).VersionInfo.ProductVersion -ne $oldVersion) {throw 'Public previous installer did not install v0.9.8'}
+        if ((Get-Item $exe).VersionInfo.ProductVersion -ne $oldVersion) {throw "Public previous installer did not install v$oldVersion"}
         $beforeArp=Get-ItemProperty $arpPath
         Open-Standalone
-        Probe-Key @(0x11,0x12) $true $true 'public v0.9.8 fallback before upgrade'
-        Toggle-Setting $true -Predecessor
+        Probe-Key @(0x11,0x12) $true $true "public v$oldVersion fallback before upgrade"
+        Toggle-Setting $true -Predecessor:($oldVersion -ne '0.9.9')
         Close-Panel
-        Probe-Key @(0x5B) $true $false 'public v0.9.8 owns key only after actual user consent'
+        Probe-Key @(0x5B) $true $false "public v$oldVersion owns key only after actual user consent"
         Close-Panel
         $consent=(Get-Item -LiteralPath $choice).CreationTimeUtc
         Exit-Clip
@@ -268,6 +275,14 @@ try {
         Close-Panel
     }
     Probe-Key @(0x5B) $true $false "$Scenario intentional consent gives ownership"
+    # IsWindowVisible is true for a minimized HWND. It must restore on the
+    # first explicit open, never toggle to hidden and require a second press.
+    $panel=[ClipConsentQa]::GetForegroundWindow()
+    if ([ClipConsentQa]::Owner($panel) -ne $App.Id) {throw 'Expected current installed Clip before minimizing'}
+    [void][ClipConsentQa]::ShowWindow($panel,6)
+    Await { [ClipConsentQa]::IsIconic($panel) } 'Clip fixture did not minimize'
+    Probe-Key @(0x5B) $true $false 'single Win+V restores minimized Clip'
+    if ([ClipConsentQa]::IsIconic($panel)) {throw 'Shortcut failed to restore resident panel'}
     Ack 'check' 'on' 'Applied(Owned)'
     Close-Panel
     Ack 'persist' 'off' 'Applied(NotOwned)'
