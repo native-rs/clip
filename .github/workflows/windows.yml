@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - run: ./scripts/qa-win11-desktop.ps1
+        shell: pwsh
       - run: ./scripts/qa-runner-display-scale.ps1 -Percent 150
         shell: pwsh
   test:
@@ -468,6 +470,7 @@ jobs:
       - name: Check packaged x64 resident on Windows 11 ARM64 (emulated application)
         shell: pwsh
         run: |
+          ./scripts/qa-win11-desktop.ps1
           ./scripts/qa-runner-display-scale.ps1 -Percent ${{ matrix.scale }}
           $build=Get-Content 'checks/binding-build.json' -Raw | ConvertFrom-Json
           $family=$build.payloads.'native-preview'

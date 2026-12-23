@@ -48,7 +48,8 @@ public static class ClipChromeSmoke {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
     public static string Describe(IntPtr h) {
         uint p;GetWindowThreadProcessId(h,out p);var s=new System.Text.StringBuilder(100);GetClassName(h,s,s.Capacity);
-        Box b;GetClientRect(h,out b);return String.Format("hwnd={0} pid={1} class={2} size={3}x{4}",h,p,s,b.right,b.bottom);
+        string name="unknown";try{name=System.Diagnostics.Process.GetProcessById((int)p).ProcessName;}catch{}
+        Box b;GetClientRect(h,out b);return String.Format("hwnd={0} pid={1} process={5} class={2} size={3}x{4}",h,p,s,b.right,b.bottom,name);
     }
     public static IntPtr VisiblePanel(int pid) {
         IntPtr found=IntPtr.Zero;int matches=0;
@@ -244,6 +245,22 @@ try {
     $backdrop.BackColor = [System.Drawing.Color]::FromArgb(26,185,210)
     $backdrop.Show()
     [System.Windows.Forms.Application]::DoEvents()
+    # Model a user launching Clip from an interactive desktop. A test console
+    # or first-run overlay is not evidence that the actual panel got input.
+    $backdrop.Activate()
+    if ([ClipChromeSmoke]::GetForegroundWindow() -ne $backdrop.Handle) {
+        $current=[ClipChromeSmoke]::Describe([ClipChromeSmoke]::GetForegroundWindow())
+        if($current -match '(?i)process=(LockApp|LogonUI|consent|CredentialUIBroker|winlogon)\b') {
+            throw "Hosted session is not an unlocked input desktop: $current"
+        }
+        $area=$backdrop.Bounds;$xx=$area.Left+28;$yy=$area.Top+28
+        if(![ClipChromeSmoke]::Hits($backdrop.Handle,$xx,$yy)) {throw "Foreground fixture cannot receive input; current: $current"}
+        [void][ClipChromeSmoke]::SetCursorPos($xx,$yy)
+        [ClipChromeSmoke]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        [ClipChromeSmoke]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        [System.Windows.Forms.Application]::DoEvents()
+        if([ClipChromeSmoke]::GetForegroundWindow() -ne $backdrop.Handle){throw "Cannot establish test desktop focus. Current: $([ClipChromeSmoke]::Describe([ClipChromeSmoke]::GetForegroundWindow()))"}
+    }
     $p = Start-Panel
     $hwnd = $measuredPanel
     $before = Read-Chrome $hwnd
