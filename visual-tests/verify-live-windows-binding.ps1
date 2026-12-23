@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][ValidateSet('inno','native-preview')][string]$Family,
       [Parameter(Mandatory)][string]$Probe,
-      [ValidateSet('clean','upgrade-current','upgrade-previous')][string]$Scenario='clean')
+      [ValidateSet('clean','upgrade-current','upgrade-previous','upgrade-099')][string]$Scenario='clean')
 $ErrorActionPreference='Stop'
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable Windows fixture only'}
 $Probe=(Resolve-Path $Probe).Path
@@ -30,12 +30,16 @@ public static class ClipConsentQa {
     static IntPtr hook;
     const uint Tag=0x6E617469;
     public static int VDown,VUp;
+    public static int PointerSettleMs=120; // only an unmodified historical installer needs hover to settle
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
     [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SetWindowsHookEx(int type,Proc proc,IntPtr module,uint thread);
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,Input[] inputs,int size);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int cmd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -72,13 +76,19 @@ public static class ClipConsentQa {
         for(int i=mods.Length-1;i>=0;--i) items.Add(Keyboard(mods[i],true));
         Emit(items.ToArray());
     }
+    public static void HoverTitle(IntPtr hwnd) {
+        double scale=GetDpiForWindow(hwnd)/96.0;
+        var pt=new Point{x=(int)Math.Round(150*scale),y=(int)Math.Round(22*scale)};
+        if(!ClientToScreen(hwnd,ref pt) || !SetCursorPos(pt.x,pt.y)) throw new Win32Exception();
+        System.Threading.Thread.Sleep(150); // seed the old drag hover deliberately
+    }
     public static void Click(IntPtr hwnd,int xFromRight,int y) {
         Rect rect; if(!GetClientRect(hwnd,out rect)) throw new Win32Exception();
         double scale=GetDpiForWindow(hwnd)/96.0; if(scale==0) throw new Win32Exception();
         var pt=new Point{x=rect.r-(int)Math.Round(scale*xFromRight),y=(int)Math.Round(scale*y)};
         if(!ClientToScreen(hwnd,ref pt) || !SetCursorPos(pt.x,pt.y)) throw new Win32Exception();
         // In Settings the pointer starts over the caption; let the window see it enter the client area first.
-        System.Threading.Thread.Sleep(120);
+        if (PointerSettleMs > 0) System.Threading.Thread.Sleep(PointerSettleMs);
         Emit(new Input[]{new Input{kind=0,device=new Device{mouse=new Mouse{flags=2}}},new Input{kind=0,device=new Device{mouse=new Mouse{flags=4}}}});
     }
 }
@@ -129,6 +139,11 @@ if ($oldVersion -eq '0.9.7') {
     $oldAsset=$oldAsset.Replace('0.9.8','0.9.7')
     $oldHash=if ($Family -eq 'inno') {'c7c05d7abf6138c220a786d67822069cd65d3b3eefcd95efa800e920252a4a61'} else {'b133ce508b1912244e7c0c69625ae7b4a63dbfefe08697d6e4f962b5f9885da0'}
 }
+if ($Scenario -eq 'upgrade-099') {
+    $oldVersion='0.9.9'
+    $oldAsset=$oldAsset.Replace('0.9.8',$oldVersion)
+    $oldHash=if ($Family -eq 'inno') {'e647eeda0889e64f675ffea333acb5f3df40c8d17901d8b66e041e6233e90be4'} else {'c20117c8e910a037913f87cccf65cae86dce2ebce2962dc21abb96fe7a1b2ce2'}
+}
 $exe=Join-Path $dir 'Buffer.exe'
 if((Get-FileHash $setup -Algorithm SHA256).Hash -ine $sum){ throw 'Unexpected installer bytes' }
 # Native Setup removes its uninstaller asynchronously and may leave an empty
@@ -138,6 +153,9 @@ if((Test-Path $profile) -or (Test-Path $exe) -or (Test-Path (Join-Path $dir $rem
     throw 'Expected independent fixture with no Clip installation'
 }
 foreach($id in 'hub','shell','srez','path'){if(Test-Path (Join-Path $componentMarkers "native.$id.path")){throw "Not a standalone runner: $id"}}
+# Compute the pointer and the resident HWND bounds in the same physical coordinate
+# space, including after a per-monitor scale change in the hosted Win11 session.
+$previousDpi=[ClipConsentQa]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $fixture=[Windows.Forms.Form]::new()
 $fixture.Text='Clip synthetic test window'
 $fixture.ShowInTaskbar=$false
@@ -180,6 +198,7 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
     $hwnd=[ClipConsentQa]::GetForegroundWindow()
     if(!(Is-ClipForeground)){throw 'Expected actual panel focused before settings'}
     if(!$AlreadyInSettings){
+        if ([ClipConsentQa]::PointerSettleMs -eq 0) {[ClipConsentQa]::HoverTitle($hwnd)}
         [ClipConsentQa]::Click($hwnd,62,22)
         Start-Sleep -Milliseconds 250
         [ClipConsentQa]::Chord(0x23,@()) # End selects Preferences in the actual menu
@@ -187,6 +206,7 @@ function Toggle-Setting([bool]$Enabled,[switch]$LegacyFormat,[switch]$AlreadyInS
         Start-Sleep -Milliseconds 500
     }
     # Public predecessors keep their own Settings layout.
+    if ([ClipConsentQa]::PointerSettleMs -eq 0) {[ClipConsentQa]::HoverTitle($hwnd)}
     if($Predecessor){[ClipConsentQa]::Click($hwnd,35,69)}else{[ClipConsentQa]::Click($hwnd,36,93)}
     if($LegacyFormat){
         Await { (Test-Path -LiteralPath $legacy -PathType Leaf) -eq (!$Enabled) } "Legacy Settings did not save off=$(!$Enabled)"
@@ -226,19 +246,22 @@ try {
     if ($upgrading) {
         $old=Join-Path $env:RUNNER_TEMP $oldAsset
         Invoke-WebRequest "https://github.com/native-rs/clip/releases/download/v$oldVersion/$oldAsset" -OutFile $old -TimeoutSec 90
-        if ((Get-FileHash $old -Algorithm SHA256).Hash -ine $oldHash) {throw 'Wrong public v0.9.8 setup'}
+        if ((Get-FileHash $old -Algorithm SHA256).Hash -ine $oldHash) {throw "Wrong public v$oldVersion setup"}
         Run-Setup $old $setupArgs
-        if ((Get-Item $exe).VersionInfo.ProductVersion -ne $oldVersion) {throw 'Public previous installer did not install v0.9.8'}
+        if ((Get-Item $exe).VersionInfo.ProductVersion -ne $oldVersion) {throw "Public previous installer did not install v$oldVersion"}
         $beforeArp=Get-ItemProperty $arpPath
         Open-Standalone
-        Probe-Key @(0x11,0x12) $true $true 'public v0.9.8 fallback before upgrade'
-        Toggle-Setting $true -Predecessor
+        Probe-Key @(0x11,0x12) $true $true "public v$oldVersion fallback before upgrade"
+        Toggle-Setting $true -Predecessor:($oldVersion -ne '0.9.9')
         Close-Panel
-        Probe-Key @(0x5B) $true $false 'public v0.9.8 owns key only after actual user consent'
+        Probe-Key @(0x5B) $true $false "public v$oldVersion owns key only after actual user consent"
         Close-Panel
         $consent=(Get-Item -LiteralPath $choice).CreationTimeUtc
         Exit-Clip
     }
+    # For the candidate, move and press immediately, as a user can. The popup
+    # must resolve caption vs switch against this event, not an earlier frame.
+    [ClipConsentQa]::PointerSettleMs=0
     Run-Setup $setup $setupArgs
     $engine=Get-Item -LiteralPath $exe
     $engineBytes=$engine.Length
@@ -268,6 +291,14 @@ try {
         Close-Panel
     }
     Probe-Key @(0x5B) $true $false "$Scenario intentional consent gives ownership"
+    # IsWindowVisible is true for a minimized HWND. It must restore on the
+    # first explicit open, never toggle to hidden and require a second press.
+    $panel=[ClipConsentQa]::GetForegroundWindow()
+    if ([ClipConsentQa]::Owner($panel) -ne $App.Id) {throw 'Expected current installed Clip before minimizing'}
+    [void][ClipConsentQa]::ShowWindow($panel,6)
+    Await { [ClipConsentQa]::IsIconic($panel) } 'Clip fixture did not minimize'
+    Probe-Key @(0x5B) $true $false 'single Win+V restores minimized Clip'
+    if ([ClipConsentQa]::IsIconic($panel)) {throw 'Shortcut failed to restore resident panel'}
     Ack 'check' 'on' 'Applied(Owned)'
     Close-Panel
     Ack 'persist' 'off' 'Applied(NotOwned)'
@@ -297,7 +328,7 @@ try {
     [ordered]@{
         schema='native.binding-evidence.v1'; repository_id=[long]$env:GITHUB_REPOSITORY_ID; component='native.clip';
         tag="v$version"; source_commit=$provenance.source; sdk_rev=$provenance.sdk; bridge_rev=$provenance.bridge;
-        scenario=$Scenario; platform='windows-x64'; packages=@(
+        scenario=$Scenario; platform='windows-x64'; hostArch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString(); hostOS=(Get-CimInstance Win32_OperatingSystem).Caption; packages=@(
             [ordered]@{family=$kind; asset_name=$package.Name; asset_bytes=$package.Length; asset_sha256=$binding.setup_sha256;
                 installed_exe=$engine.Name; installed_exe_bytes=$engineBytes; installed_exe_sha256=$knownHash;
                 arp_identity=$arp; windows_run_id=[long]$env:GITHUB_RUN_ID}
@@ -307,4 +338,5 @@ try {
     if($App -and !$App.HasExited){$App.Kill();$App.WaitForExit()}
     [ClipConsentQa]::End()
     $fixture.Dispose()
+    if($previousDpi -ne [IntPtr]::Zero){[void][ClipConsentQa]::SetThreadDpiAwarenessContext($previousDpi)}
 }

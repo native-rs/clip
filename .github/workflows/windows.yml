@@ -7,8 +7,23 @@ on:
 permissions:
   contents: read
 env:
-  NATIVE_SETUP_REV: 9ebbd6aa9ae1c16f1a1c35e658d26b25cb5ff511
+  NATIVE_SETUP_REV: e351ed25648f8337a7ca5b44e7a24df31ee0632a
 jobs:
+  # Run early: this isolates real Windows display capability from the packaging
+  # build, rather than discovering a blocked display only after all x64 tests.
+  win11-scale-check:
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: ./scripts/qa-win11-desktop.ps1
+        shell: pwsh
+      - run: ./scripts/qa-runner-display-scale.ps1 -Percent 150
+        shell: pwsh
+      - run: ./scripts/qa-win11-input-capability.ps1 -Scale 150
+        shell: pwsh
   test:
     runs-on: windows-latest
     timeout-minutes: 75
@@ -43,6 +58,9 @@ jobs:
           $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /NORESTART /DIR=`"$dir`"" -PassThru -Wait
           if ($p.ExitCode -or !(Test-Path "$dir\Buffer.exe")) { throw 'installation failed' }
           if ((Get-Content "$env:LOCALAPPDATA\native\components\native.clip.path" -Raw) -ne "$dir\Buffer.exe") {throw 'registration failed'}
+          foreach ($theme in 'light','dark') {
+            ./visual-tests/verify-window.ps1 -Executable "$dir\Buffer.exe" -Theme $theme -RequireClientFit -InstalledResident -OutputDirectory "target/resident-frames/inno"
+          }
           Set-Content -Path "$dir\user.txt" -Value keep
           $p = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -PassThru -Wait
           if ($p.ExitCode -or (Test-Path "$dir\Buffer.exe") -or !(Test-Path "$dir\user.txt")) { throw 'uninstall failed' }
@@ -169,6 +187,9 @@ jobs:
           Invoke-Wait $setup
           if (!(Test-Path "$dir\Buffer.exe") -or !(Get-ItemProperty $key).DisplayVersion) { throw 'installation failed' }
           if ((Get-Content "$env:LOCALAPPDATA\native\components\native.clip.path" -Raw) -ne "$dir\Buffer.exe") { throw 'registration failed' }
+          foreach ($theme in 'light','dark') {
+            ./visual-tests/verify-window.ps1 -Executable "$dir\Buffer.exe" -Theme $theme -RequireClientFit -InstalledResident -OutputDirectory "target/resident-frames/native"
+          }
           Set-Content "$dir\user.txt" keep
           # A second run is an update over a running application: it is closed and started again.
           $app = Start-Process "$dir\Buffer.exe" -ArgumentList '--background' -PassThru
@@ -179,6 +200,14 @@ jobs:
           if (!(Get-Process Buffer -ErrorAction SilentlyContinue)) { throw 'Clip was not started again' }
           Invoke-Wait "$dir\Uninstall.exe"
           if ((Test-Path "$dir\Buffer.exe") -or (Test-Path $key) -or !(Test-Path "$dir\user.txt")) { throw 'uninstall failed' }
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: clip-resident-chrome
+          path: |
+            target/resident-frames/**/*.png
+            target/resident-frames/**/*geometry.json
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v5
         with:
           name: preview-setup
@@ -226,8 +255,10 @@ jobs:
           - {lane: inno, from: '0.9.6'}
           - {lane: inno, from: '0.9.7'}
           - {lane: inno, from: '0.9.8'}
+          - {lane: inno, from: '0.9.9'}
           - {lane: native-preview, from: '0.9.7'}
           - {lane: native-preview, from: '0.9.8'}
+          - {lane: native-preview, from: '0.9.9'}
           - {lane: locked-uninstaller, from: locked}
     steps:
       - uses: actions/checkout@v6
@@ -311,7 +342,7 @@ jobs:
       fail-fast: false
       matrix:
         lane: [inno, native-preview]
-        scenario: [clean, upgrade-current, upgrade-previous]
+        scenario: [clean, upgrade-current, upgrade-previous, upgrade-099]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -414,8 +445,91 @@ jobs:
           path: released-ui/
           if-no-files-found: warn
 
+  win11-panel:
+    needs: test
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: [100, 150]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: preview-setup
+          path: dist/packages
+      - uses: actions/download-artifact@v6
+        with:
+          name: package-digests
+          path: checks
+      - uses: actions/download-artifact@v6
+        with:
+          name: windows-binding-probe
+          path: verify
+      - name: Establish available client desktop and real scale
+        id: client_desktop
+        shell: pwsh
+        run: |
+          ./scripts/qa-win11-desktop.ps1
+          ./scripts/qa-runner-display-scale.ps1 -Percent ${{ matrix.scale }}
+          ./scripts/qa-win11-input-capability.ps1 -Scale ${{ matrix.scale }}
+      - name: Check packaged x64 resident on Windows 11 ARM64 (emulated application)
+        shell: pwsh
+        run: |
+          $build=Get-Content 'checks/binding-build.json' -Raw | ConvertFrom-Json
+          $family=$build.payloads.'native-preview'
+          $installer=(Resolve-Path "dist/packages/Clip-Preview-Setup-$($build.version)-x64.exe").Path
+          if((Get-FileHash $installer -Algorithm SHA256).Hash -ine $family.setup_sha256){throw 'Wrong packaged installer'}
+          $os=Get-CimInstance Win32_OperatingSystem
+          if($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000){throw 'This is not Windows 11 client'}
+          $dir=Join-Path $env:LOCALAPPDATA 'Programs/native/Clip Preview'
+          if(Test-Path $dir){throw 'Not a clean runner'}
+          $p=Start-Process $installer -ArgumentList '/silent' -PassThru -Wait
+          if($p.ExitCode){throw "Installer exit: $($p.ExitCode)"}
+          $exe=Join-Path $dir 'Buffer.exe'
+          if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $family.exe_sha256){throw 'Wrong installed x64 executable'}
+          try {
+            if ('${{ steps.client_desktop.outputs.interactive }}' -ceq 'false') {
+              Write-Warning 'Verified packaged install and executable hash only; interactive Windows 11 checks NOT TESTED (pre-install system overlay)'; return
+            }
+            if ('${{ steps.client_desktop.outputs.interactive }}' -cne 'true') {throw 'No trusted pre-install desktop classification'}
+            foreach($theme in 'light','dark'){
+              ./visual-tests/verify-window.ps1 -Executable $exe -Theme $theme -RequireClientFit -InstalledResident -OutputDirectory 'target/win11-arm'
+              $observed=Get-Content "target/win11-arm/$theme-geometry.json" -Raw | ConvertFrom-Json
+              foreach($frame in $observed.before,$observed.after,$observed.reopened){
+                if($frame.dpi -ne (96 * ${{ matrix.scale }} / 100)){throw "Actual installed panel DPI is $($frame.dpi), not requested scale"}
+              }
+            }
+            @{os=$os.Caption;build=$os.BuildNumber;hostArch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString();applicationArch='x64';installedSHA256=$family.exe_sha256} |
+              ConvertTo-Json | Set-Content 'target/win11-arm/host.json'
+          } finally {
+            $p=Start-Process "$dir/Uninstall.exe" -ArgumentList '/silent' -PassThru -Wait
+            if($p.ExitCode){throw 'Clean-up failed'}
+          }
+      - name: Verify Win+V consent, real foreground, disable, and release on Windows 11
+        # A visual-fixture failure is not evidence that the actual shortcut failed.
+        # Both tests must succeed; the latter still requires a clean/unlocked desktop.
+        if: ${{ !cancelled() && steps.client_desktop.outcome == 'success' && steps.client_desktop.outputs.interactive == 'true' }}
+        shell: pwsh
+        run: |
+          ./scripts/qa-win11-desktop.ps1
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-live-windows-binding.ps1 -Family native-preview -Probe verify/verify_windows_binding.exe -Scenario clean
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: win11-arm-installed-clip-panel-${{ matrix.scale }}
+          path: |
+            target/win11-arm/*.png
+            target/win11-arm/*.json
+            binding-evidence/*.json
+          if-no-files-found: warn
+
   preview:
-    needs: [test, gate, shortcut-consent, installed-binding, installed-images, historical-upgrade]
+    needs: [test, gate, shortcut-consent, installed-binding, installed-images, historical-upgrade, win11-panel]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

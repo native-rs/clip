@@ -10,6 +10,29 @@ use native_ui::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 
+// Win32 asks WM_NCHITTEST about the point supplied *in the message*; GPUI's
+// window-control hover cache can still describe the previous mouse position.
+// Record the painted title child, not estimated positions of toolbar actions.
+#[cfg(windows)]
+thread_local! {
+    static DRAG_RECT: std::cell::Cell<Option<(usize, u32, [i32; 4])>> =
+        const { std::cell::Cell::new(None) };
+}
+#[cfg(windows)]
+pub(crate) fn set_caption_rect(hwnd: usize, bounds: Option<Bounds<Pixels>>, scale: f32) {
+    let coordinate = |n: Pixels| (f32::from(n) * scale).round() as i32;
+    let rect = bounds.map_or([0; 4], |b| [
+        coordinate(b.origin.x), coordinate(b.origin.y),
+        coordinate(b.origin.x + b.size.width), coordinate(b.origin.y + b.size.height),
+    ]);
+    DRAG_RECT.with(|cache| cache.set(Some((hwnd, (scale * 96.).round() as u32, rect))));
+}
+#[cfg(windows)]
+pub(crate) fn caption_at(hwnd: usize, dpi: u32, x: i32, y: i32) -> Option<bool> {
+    let (owner, measured_dpi, [l,t,r,b]) = DRAG_RECT.with(|cache| cache.get())?;
+    (owner == hwnd && dpi == measured_dpi).then_some(x >= l && x < r && y >= t && y < b)
+}
+
 pub type SendAction = Box<dyn Fn(Value)>;
 pub type Updates = async_channel::Receiver<Value>;
 pub type Start = Box<dyn FnOnce(usize) -> (SendAction, Updates)>;

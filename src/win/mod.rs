@@ -105,6 +105,7 @@ pub fn run() {
             if !hwnd.is_null() && pause.is_some() {
                 PostMessageW(hwnd, SET_PAUSE, usize::from(pause.unwrap_or_default()), 0);
             } else if !hwnd.is_null() && !background {
+                handoff_foreground_if_same_exe(hwnd);
                 PostMessageW(hwnd, OPEN, 0, 0);
             }
             if !mutex.is_null() {
@@ -174,6 +175,16 @@ pub fn run() {
                     (&DWMWCP_ROUND as *const i32).cast(),
                     size_of::<i32>() as u32,
                 );
+                // GPUI 0.3 PopUp requests an overlapped top-level window. Windows
+                // gives it WS_CAPTION, reserving strips around the actual drawing
+                // surface. Request a real popup instead of only masking the strips.
+                let old = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                let style = (old & !(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP;
+                if style != old {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+                    SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0,
+                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+                }
                 let mut app = App::new(hwnd, demo, panel);
                 if !demo {
                     integration::register();
@@ -191,7 +202,7 @@ pub fn run() {
                         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                         b'B' as u32,
                     ) != 0;
-                    let _ = app.reconcile_windows_binding(integration::requested().unwrap_or(false));
+                    let _ = app.reconcile_windows_binding(integration::requested());
                 }
                 APP.with(|state| *state.borrow_mut() = Some(app));
                 if !demo {
@@ -218,11 +229,35 @@ pub fn run() {
     }
 }
 
+// A Start-menu launch is granted foreground rights, but its short-lived
+// secondary process is not the resident that actually owns the panel.
+// Transfer only whatever rights Windows has already granted to this launch,
+// and only to a controller running precisely this executable.
+fn handoff_foreground_if_same_exe(controller: HWND) {
+    unsafe {
+        let mut pid = 0;
+        if GetWindowThreadProcessId(controller, &mut pid) == 0 || pid == 0 { return; }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() { return; }
+        let mut a = vec![0u16; 32_768];
+        let mut b = vec![0u16; 32_768];
+        let alen = GetModuleFileNameW(null_mut(), a.as_mut_ptr(), a.len() as u32) as usize;
+        let mut blen = b.len() as u32;
+        if alen != 0 && alen < a.len()
+            && QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, b.as_mut_ptr(), &mut blen) != 0
+            && a[..alen] == b[..blen as usize]
+        {
+            AllowSetForegroundWindow(pid);
+        }
+        CloseHandle(process);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // The proxy and App share the GUI thread. Reconcile here and return the actual
     // result; merely posting a command to the GPUI window is not an acknowledgement.
     if let Some(result) = integration::handle(msg, wp, lp, |enabled| {
-        with_app(|app| app.reconcile_windows_binding(enabled)).flatten()
+        with_app(|app| app.reconcile_windows_binding(Some(enabled))).flatten()
     }) {
         return result;
     }
@@ -247,6 +282,19 @@ unsafe extern "system" fn subclass(
     _: usize,
 ) -> LRESULT {
     unsafe {
+        if msg == WM_NCHITTEST {
+            // GPUI's cached drag target may lag a rapid move/click. Ask the
+            // actual rendered title rectangle about this signed *screen* point.
+            let mut point = POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 };
+            let mut client: RECT = zeroed();
+            if ScreenToClient(hwnd, &mut point) != 0 && GetClientRect(hwnd, &mut client) != 0
+                && point.x >= 0 && point.x < client.right && point.y >= 0 && point.y < client.bottom
+            {
+                if let Some(drag) = crate::desktop::caption_at(hwnd as usize, GetDpiForWindow(hwnd), point.x, point.y) {
+                    return if drag { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT };
+                }
+            }
+        }
         if msg == EXIT {
             with_app(|app| app.shutdown());
             RemoveWindowSubclass(hwnd, Some(subclass), id);
@@ -369,6 +417,7 @@ struct PanelState {
 struct Settings {
     capture: bool,
     win_v: bool,
+    win_v_state: &'static str,
     startup: bool,
     paused: bool,
 }
@@ -402,6 +451,7 @@ struct App {
     fallback: bool,
     queue_key: bool,
     win_v: bool,
+    win_v_state: &'static str,
     listen: bool,
     paused: bool,
     sequence: u32,
@@ -452,6 +502,7 @@ impl App {
             fallback: false,
             queue_key: false,
             win_v: false,
+            win_v_state: "windows",
             listen: false,
             paused: false,
             sequence: 0,
@@ -468,8 +519,8 @@ impl App {
         unsafe {
             match msg {
                 OPEN if wp != 0 && (self.hook.is_null() || lparam_expired(lp)) => (),
-                OPEN if wp != 0 && IsWindowVisible(self.hwnd) != 0 => self.hide(true),
-                OPEN => self.show(),
+                OPEN if wp != 0 && self.foreground_panel() => self.hide(true),
+                OPEN => self.show(wp == 0),
                 DISMISS
                     if !self.demo
                         && !self.moving
@@ -535,10 +586,10 @@ impl App {
                     self.capture();
                 }
                 WM_HOTKEY if wp as i32 == OPEN_KEY => {
-                    if IsWindowVisible(self.hwnd) != 0 {
+                    if self.foreground_panel() {
                         self.hide(true);
                     } else {
-                        self.show();
+                        self.show(true);
                     }
                 }
                 WM_HOTKEY if wp as i32 == NEXT_KEY => self.next(),
@@ -630,10 +681,17 @@ impl App {
     }
 
     fn visible(&self) -> bool {
-        (unsafe { IsWindowVisible(self.hwnd) }) != 0
+        unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 }
     }
 
-    fn show(&mut self) {
+    fn foreground_panel(&self) -> bool {
+        unsafe {
+            let other = GetForegroundWindow();
+            self.visible() && (other == self.hwnd || IsChild(self.hwnd, other) != 0)
+        }
+    }
+
+    fn show(&mut self, independent_open: bool) {
         if let Some(ui) = &self.ui {
             ui.send(
                 "appearance",
@@ -651,6 +709,20 @@ impl App {
                 };
             }
             self.status = "";
+            if !self.demo {
+                // Windows can silently remove a timed-out low-level keyboard
+                // hook without clearing our HHOOK. An independent open (the
+                // shortcut, Start menu or second instance) re-arms only with
+                // persisted consent AND an enabled, readable component.
+                // Never re-arm in a loop or inside the Win+V chord itself.
+                let enabled = integration::requested();
+                if independent_open && enabled == Some(true) && !self.hook.is_null()
+                    && consent::allows_win_v(&store::directory())
+                {
+                    disable_hook(&mut self.hook);
+                }
+                let _ = self.reconcile_windows_binding(enabled);
+            }
             if !self.demo && !self.paused && self.sequence != GetClipboardSequenceNumber() {
                 self.clip_retries = 0;
                 self.capture();
@@ -682,8 +754,22 @@ impl App {
             if self.demo && std::env::var_os("BUFFER_TEST_REPORT").is_some() {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             } else {
-                ShowWindow(self.hwnd, SW_SHOW);
+                ShowWindow(self.hwnd, if IsIconic(self.hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+                // STARTF_USESHOWWINDOW can swallow the first explicit show of
+                // a resident app that was launched hidden. Do not change the
+                // background launch; recover only in response to an open request.
+                if IsWindowVisible(self.hwnd) == 0 {
+                    SetWindowPos(self.hwnd, null_mut(), 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+                }
                 activate(self.hwnd);
+            }
+            // A cached rectangle is not proof the current HWND still has the
+            // region. DWM/frame changes can replace or drop it while hidden.
+            let mut bounds: RECT = zeroed();
+            if GetWindowRgnBox(self.hwnd, &mut bounds) != COMPLEXREGION {
+                SHAPED.with(|last| last.set(None));
+                sync_corner_region(self.hwnd);
             }
             self.push(true, true);
             self.send_settings();
@@ -885,6 +971,7 @@ impl App {
                 &Settings {
                     capture: self.can_capture(),
                     win_v: self.win_v,
+                    win_v_state: self.win_v_state,
                     startup: autostarts(),
                     paused: self.paused,
                 },
@@ -903,7 +990,7 @@ impl App {
 
     fn reconcile_windows_binding(
         &mut self,
-        enabled: bool,
+        enabled: Option<bool>,
     ) -> Option<native_bridge::integration_binding::Binding> {
         use native_bridge::integration_binding::Binding;
         if self.demo {
@@ -911,9 +998,11 @@ impl App {
         }
         // Settings show the saved consent, not the temporarily suppressed binding.
         self.win_v = consent::allows_win_v(&store::directory());
-        let outcome = if !enabled || !self.win_v {
+        let outcome = if enabled != Some(true) || !self.win_v {
             disable_hook(&mut self.hook);
-            self.status = if self.win_v {
+            self.status = if self.win_v && enabled.is_none() {
+                "Не удалось прочитать состояние связи. Win + V не назначено."
+            } else if self.win_v {
                 "Связь выключена: Win + V остаётся Windows."
             } else {
                 ""
@@ -931,6 +1020,13 @@ impl App {
                 Some(Binding::Owned)
             }
         };
+        self.win_v_state = match outcome {
+            Some(Binding::Owned) => "clip",
+            _ if !self.win_v => "windows",
+            _ if enabled.is_none() => "unknown",
+            Some(Binding::NotOwned) => "disabled",
+            _ => "unavailable",
+        };
         // A visible history can be expensive to render. Do not put that work
         // inside the Bridge caller's bounded acknowledgement.
         unsafe { PostMessageW(self.hwnd, WINDOWS_BINDING_UI, 0, 0) };
@@ -942,7 +1038,7 @@ impl App {
         match setting {
             WinV if !self.demo => {
                 if consent::set_win_v(&store::directory(), !self.win_v).is_ok() {
-                    let _ = self.reconcile_windows_binding(integration::requested().unwrap_or(false));
+                    let _ = self.reconcile_windows_binding(integration::requested());
                 } else {
                     self.status = "Не удалось изменить горячую клавишу";
                     self.redraw();
@@ -1067,7 +1163,7 @@ impl App {
         if let Some(&id) = self.queue.front() {
             self.start_copy(id, false, true, false);
         } else {
-            self.show();
+            self.show(false);
             self.view = View::Queue;
             self.refresh(true);
         }

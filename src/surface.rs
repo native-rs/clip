@@ -176,19 +176,9 @@ impl Desktop {
         self.scroll.top_item() * self.columns()
     }
 
-    // A wide picture fills its frame; one smaller than the frame keeps its own size.
-    fn picture(&self, id: u64, frame: Size<f32>) -> Option<Img> {
-        let pic = self.previews.get(&id)?.clone();
-        let fills = self.local["dimensions"][id.to_string()]
-            .as_str()
-            .and_then(|size| size.split_once(" × "))
-            .and_then(|(width, height)| Some((width.parse::<f32>().ok()?, height.parse::<f32>().ok()?)))
-            .is_none_or(|(width, height)| width >= frame.width && height >= frame.height);
-        Some(img(pic).size_full().object_fit(if fills {
-            ObjectFit::Cover
-        } else {
-            ObjectFit::ScaleDown
-        }))
+    // Contain the whole preview in either frame; do not upscale tiny originals.
+    fn picture(&self, id: u64) -> Option<Img> {
+        Some(img(self.previews.get(&id)?.clone()).size_full().object_fit(ObjectFit::ScaleDown))
     }
 
     fn load_thumbnails(&mut self, top: usize, cx: &mut App) {
@@ -510,13 +500,24 @@ impl Desktop {
                 .when(Self::focus_visible(&self.more_focus, w), |d| d.child(focus_ring(self.theme))),
             );
         }
-        head.child(self.tool(
+        let head = head.child(self.tool(
             "close",
             glyph!("dismiss"),
             "Закрыть · Esc",
             json!({"action":"close"}),
             cx,
-        ))
+        ));
+        #[cfg(windows)]
+        let head = {
+            let hwnd = self.hwnd;
+            let title_index = usize::from(prefs); // settings inserts Back immediately before the title
+            let menu_open = self.local["more"] == true;
+            head.on_children_prepainted(move |children, w, _| {
+                let title = if menu_open { None } else { children.get(title_index).copied() };
+                crate::desktop::set_caption_rect(hwnd, title, w.scale_factor());
+            })
+        };
+        head
     }
 
     fn more_menu(&self, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -634,7 +635,13 @@ impl Desktop {
             .child(
                 line(
                     "Открывать по Win + V".into(),
-                    "Вместо штатного журнала буфера Windows",
+                    match settings["win_v_state"].as_str() {
+                        Some("clip") => "Win + V зарегистрировано в Clip",
+                        Some("disabled") => "Win + V у Windows. Связь выключена в Hub",
+                        Some("unknown") => "Состояние связи не читается. Win + V не назначено",
+                        Some("unavailable") => "Не удалось включить. Открой Clip из меню «Пуск»",
+                        _ => "Clip не перехватывает сочетание",
+                    },
                 )
                 .child(switch("win_v", "win_v", cx)),
             )
@@ -830,6 +837,7 @@ impl Desktop {
         let frame = move |height: f32, picture: Option<Img>| {
             div()
                 .h(px(height))
+                .p(px(3.)) // the rounded frame must not trim image corners
                 .flex()
                 .items_center()
                 .justify_center()
@@ -844,7 +852,6 @@ impl Desktop {
                 })
         };
         if self.columns() == 2 {
-            let width = (f32::from(self.scroll.bounds().size.width) - 32.) / 2.;
             for (line, pair) in rows.chunks(2).enumerate() {
                 let mut cells = div().flex().gap(px(4.)).flex_shrink_0();
                 for (n, r) in pair.iter().enumerate() {
@@ -874,7 +881,7 @@ impl Desktop {
                                 this.act(json!({"ui":"menu","id":id}), w, cx)
                             }),
                         )
-                        .child(frame(96., self.picture(id, gpui::size(width, 96.))))
+                        .child(frame(96., self.picture(id)))
                         .child(self.caption(format!("{size} · {when}")).px(px(2.))),
                     );
                 }
@@ -885,7 +892,6 @@ impl Desktop {
             }
             return pane;
         }
-        let width = f32::from(self.scroll.bounds().size.width) - 36.;
         for (i, r) in rows.iter().enumerate() {
             let id = r["id"].as_u64().unwrap_or_default();
             let pinned = r["pinned"] == true;
@@ -964,7 +970,7 @@ impl Desktop {
                     .items_stretch()
                     .gap(px(4.))
                     .pb(px(4.))
-                    .child(frame(104., self.picture(id, size(width, 104.))))
+                    .child(frame(104., self.picture(id)))
                     .child(
                         div()
                             .flex()
