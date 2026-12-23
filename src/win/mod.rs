@@ -174,6 +174,16 @@ pub fn run() {
                     (&DWMWCP_ROUND as *const i32).cast(),
                     size_of::<i32>() as u32,
                 );
+                // GPUI 0.3 PopUp requests an overlapped top-level window. Windows
+                // gives it WS_CAPTION, reserving strips around the actual drawing
+                // surface. Request a real popup instead of only masking the strips.
+                let old = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+                let style = (old & !(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP;
+                if style != old {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+                    SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0,
+                        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+                }
                 let mut app = App::new(hwnd, demo, panel);
                 if !demo {
                     integration::register();
@@ -369,6 +379,7 @@ struct PanelState {
 struct Settings {
     capture: bool,
     win_v: bool,
+    win_v_state: &'static str,
     startup: bool,
     paused: bool,
 }
@@ -402,6 +413,7 @@ struct App {
     fallback: bool,
     queue_key: bool,
     win_v: bool,
+    win_v_state: &'static str,
     listen: bool,
     paused: bool,
     sequence: u32,
@@ -452,6 +464,7 @@ impl App {
             fallback: false,
             queue_key: false,
             win_v: false,
+            win_v_state: "windows",
             listen: false,
             paused: false,
             sequence: 0,
@@ -683,7 +696,21 @@ impl App {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             } else {
                 ShowWindow(self.hwnd, SW_SHOW);
+                // STARTF_USESHOWWINDOW can swallow the first explicit show of
+                // a resident app that was launched hidden. Do not change the
+                // background launch; recover only in response to an open request.
+                if IsWindowVisible(self.hwnd) == 0 {
+                    SetWindowPos(self.hwnd, null_mut(), 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+                }
                 activate(self.hwnd);
+            }
+            // A cached rectangle is not proof the current HWND still has the
+            // region. DWM/frame changes can replace or drop it while hidden.
+            let mut bounds: RECT = zeroed();
+            if GetWindowRgnBox(self.hwnd, &mut bounds) != COMPLEXREGION {
+                SHAPED.with(|last| last.set(None));
+                sync_corner_region(self.hwnd);
             }
             self.push(true, true);
             self.send_settings();
@@ -885,6 +912,7 @@ impl App {
                 &Settings {
                     capture: self.can_capture(),
                     win_v: self.win_v,
+                    win_v_state: self.win_v_state,
                     startup: autostarts(),
                     paused: self.paused,
                 },
@@ -930,6 +958,12 @@ impl App {
                 self.status = "";
                 Some(Binding::Owned)
             }
+        };
+        self.win_v_state = match outcome {
+            Some(Binding::Owned) => "clip",
+            _ if !self.win_v => "windows",
+            Some(Binding::NotOwned) => "disabled",
+            _ => "unavailable",
         };
         // A visible history can be expensive to render. Do not put that work
         // inside the Bridge caller's bounded acknowledgement.

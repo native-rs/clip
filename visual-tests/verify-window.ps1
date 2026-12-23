@@ -5,9 +5,14 @@ param(
     [string]$Executable = 'target/release/rust-clipboard.exe',
     [ValidateSet('light','dark')][string]$Theme = 'light',
     [string]$OutputDirectory = 'target/clip-window-check',
-    [switch]$RequireClientFit
+    [switch]$RequireClientFit,
+    [switch]$InstalledResident
 )
 $ErrorActionPreference = 'Stop'
+if ($InstalledResident -and ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:RUNNER_OS -ne 'Windows' -or (Get-Process Buffer -ErrorAction SilentlyContinue))) {
+    throw 'Resident integration tests require a clean, disposable Windows runner'
+}
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $out = (New-Item -ItemType Directory -Force $OutputDirectory).FullName
 $testProfile = New-Item -ItemType Directory -Force (Join-Path $out "profile-$([Guid]::NewGuid())")
@@ -33,6 +38,7 @@ public static class ClipChromeSmoke {
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd,int attribute,out Box box,int size);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,IntPtr title);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
@@ -142,9 +148,20 @@ function Assert-TabInk($chrome,[bool]$teal) {
         } finally {$g.Dispose();$bmp.Dispose()}
     } "Actual selected Clip filter did not paint #$want on $Theme"
 }
-function Start-Preview {
-    $p = Start-Process $exe -ArgumentList '--preview' -PassThru
+function Start-Panel {
+    if ($InstalledResident) {
+        # Start hidden, then open the installed resident via its real second-instance
+        # invocation. Do not send mouse input or copy content from an existing profile.
+        $p = Start-Process $exe -ArgumentList '--background' -WindowStyle Hidden -PassThru
+    } else {
+        $p = Start-Process $exe -ArgumentList '--preview' -PassThru
+    }
     try {
+        if ($InstalledResident) {
+            Wait-Until { [ClipChromeSmoke]::FindWindow('Buffer.Clipboard.Panel',[IntPtr]::Zero) -ne [IntPtr]::Zero } 'No resident controller'
+            $open = Start-Process $exe -PassThru
+            if (!$open.WaitForExit(8000)) {throw 'Second instance did not hand off to resident'}
+        }
         Wait-Until {
             $p.Refresh()
             if ($p.HasExited) { throw "Clip exited ($($p.ExitCode))" }
@@ -188,7 +205,7 @@ try {
     $backdrop.BackColor = [System.Drawing.Color]::FromArgb(26,185,210)
     $backdrop.Show()
     [System.Windows.Forms.Application]::DoEvents()
-    $p = Start-Preview
+    $p = Start-Panel
     $hwnd = $p.MainWindowHandle
     $before = Read-Chrome $hwnd
     $before | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM (Join-Path $out "$Theme-before-geometry.json")
@@ -244,7 +261,7 @@ try {
     $p.WaitForExit()
     # Same setting format as Hub. An unrelated component must not override Clip.
     @('accent.clip=teal','accent.flow=orange') | Set-Content -Encoding utf8NoBOM (Join-Path $core 'look.v1.txt')
-    $p2 = Start-Preview
+    $p2 = Start-Panel
     $reopened = Read-Chrome $p2.MainWindowHandle
     Assert-TabInk $reopened $true
     Save-EdgeFrame $reopened 'reopened'
@@ -255,6 +272,13 @@ try {
         throw 'Clip intercepts a point outside the client surface'
     }
     if ($RequireClientFit) {
+        foreach ($sample in @($before,$after,$reopened)) {
+            foreach ($k in @('x','y','width','height')) {
+                if ($sample.outer.$k -ne $sample.client.$k) {
+                    throw "Unpainted system frame at ${k}: client $($sample.client.$k), outer $($sample.outer.$k), dpi $($sample.dpi)"
+                }
+            }
+        }
         if (@($reopened.corners | Where-Object { !$_.showsBackdrop }).Count) {
             throw 'The compositor fixture is obscured by an opaque corner'
         }

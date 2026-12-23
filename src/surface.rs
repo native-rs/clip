@@ -634,7 +634,12 @@ impl Desktop {
             .child(
                 line(
                     "Открывать по Win + V".into(),
-                    "Вместо штатного журнала буфера Windows",
+                    match settings["win_v_state"].as_str() {
+                        Some("clip") => "Сочетание открывает Clip",
+                        Some("disabled") => "Win + V у Windows. Связь выключена в Hub",
+                        Some("unavailable") => "Не удалось включить. Открой Clip из меню «Пуск»",
+                        _ => "Сейчас открывается журнал Windows",
+                    },
                 )
                 .child(switch("win_v", "win_v", cx)),
             )
