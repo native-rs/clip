@@ -76,6 +76,13 @@ function Read-Chrome([IntPtr]$hwnd) {
     $regionKind = [ClipChromeSmoke]::GetWindowRgnBox($hwnd,[ref]$region)
     $outer = [ordered]@{x=$outer.left;y=$outer.top;width=($outer.right-$outer.left);height=($outer.bottom-$outer.top)}
     $client = [ordered]@{x=$origin.x;y=$origin.y;width=$client.right;height=$client.bottom}
+    # Do not publish a screenshot of a foreign window behind the fixture.
+    # These probes are outside even the old caption strips (not the edge probes).
+    $sx = $outer.x + [int]($outer.width/2); $sy = $outer.y+[int]($outer.height/2)
+    if (![ClipChromeSmoke]::Hits($backdrop.Handle,$outer.x-12,$sy) -or
+        ![ClipChromeSmoke]::Hits($backdrop.Handle,$sx,$outer.y-12)) {
+        throw 'Test desktop does not own the backdrop behind Clip; no diagnostic frame recorded'
+    }
     $pixel = New-Object System.Drawing.Bitmap 1,4
     $graphics = [System.Drawing.Graphics]::FromImage($pixel)
     try {
@@ -213,6 +220,9 @@ try {
     $backdrop.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $backdrop.FormBorderStyle = 'None'
     $backdrop.ShowInTaskbar = $false
+    # The resident is topmost. Keep the opaque fixture immediately below it;
+    # otherwise the runner's console may legitimately be the visible desktop.
+    $backdrop.TopMost = $true
     $backdrop.BackColor = [System.Drawing.Color]::FromArgb(26,185,210)
     $backdrop.Show()
     [System.Windows.Forms.Application]::DoEvents()
