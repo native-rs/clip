@@ -467,11 +467,15 @@ jobs:
         with:
           name: windows-binding-probe
           path: verify
-      - name: Check packaged x64 resident on Windows 11 ARM64 (emulated application)
+      - name: Establish available client desktop and real scale
+        id: client_desktop
         shell: pwsh
         run: |
           ./scripts/qa-win11-desktop.ps1
           ./scripts/qa-runner-display-scale.ps1 -Percent ${{ matrix.scale }}
+      - name: Check packaged x64 resident on Windows 11 ARM64 (emulated application)
+        shell: pwsh
+        run: |
           $build=Get-Content 'checks/binding-build.json' -Raw | ConvertFrom-Json
           $family=$build.payloads.'native-preview'
           $installer=(Resolve-Path "dist/packages/Clip-Preview-Setup-$($build.version)-x64.exe").Path
@@ -499,8 +503,12 @@ jobs:
             if($p.ExitCode){throw 'Clean-up failed'}
           }
       - name: Verify Win+V consent, real foreground, disable, and release on Windows 11
+        # A visual-fixture failure is not evidence that the actual shortcut failed.
+        # Both tests must succeed; the latter still requires a clean/unlocked desktop.
+        if: ${{ !cancelled() && steps.client_desktop.outcome == 'success' }}
         shell: pwsh
         run: |
+          ./scripts/qa-win11-desktop.ps1
           pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-live-windows-binding.ps1 -Family native-preview -Probe verify/verify_windows_binding.exe -Scenario clean
           if($LASTEXITCODE){exit $LASTEXITCODE}
       - uses: actions/upload-artifact@v5

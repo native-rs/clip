@@ -29,6 +29,22 @@ public static class ClipChromeSmoke {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int x,y; }
     [StructLayout(LayoutKind.Sequential)] public struct Box { public int left,top,right,bottom; }
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public uint Size;public Box Monitor,Work;public uint Flags; }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint nearest);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr monitor,ref MonitorInfo info);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr order,int x,int y,int w,int h,uint flags);
+    public static Box MonitorBounds(IntPtr h,bool work) {
+        var info=new MonitorInfo {Size=(uint)Marshal.SizeOf<MonitorInfo>()};
+        if(!GetMonitorInfoW(MonitorFromWindow(h,2),ref info))throw new InvalidOperationException("Cannot read live monitor bounds");
+        return work?info.Work:info.Monitor;
+    }
+    public static void CoverTestMonitor(IntPtr h) {
+        uint p;GetWindowThreadProcessId(h,out p);if(p!=(uint)System.Diagnostics.Process.GetCurrentProcess().Id)throw new InvalidOperationException("Not our fixture");
+        var monitor=MonitorBounds(h,false);Box actual;
+        if(!SetWindowPos(h,new IntPtr(-1),monitor.left,monitor.top,monitor.right-monitor.left,monitor.bottom-monitor.top,0x10)
+            || !GetWindowRect(h,out actual) || actual.left!=monitor.left || actual.top!=monitor.top || actual.right!=monitor.right || actual.bottom!=monitor.bottom)
+            throw new InvalidOperationException("Fixture must cover the physical monitor before snapshot");
+    }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Box box);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd,out Box box);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -96,7 +112,12 @@ function Read-Chrome([IntPtr]$hwnd) {
     $sx = $outer.x + [int]($outer.width/2); $sy = $outer.y+[int]($outer.height/2)
     if (![ClipChromeSmoke]::Hits($backdrop.Handle,$outer.x-12,$sy) -or
         ![ClipChromeSmoke]::Hits($backdrop.Handle,$sx,$outer.y-12)) {
-        throw 'Test desktop does not own the backdrop behind Clip; no diagnostic frame recorded'
+        $pt1=[ClipChromeSmoke+Point]::new();$pt1.x=$outer.x-12;$pt1.y=$sy
+        $pt2=[ClipChromeSmoke+Point]::new();$pt2.x=$sx;$pt2.y=$outer.y-12
+        $owner1=[ClipChromeSmoke]::Describe([ClipChromeSmoke]::WindowFromPoint($pt1))
+        $owner2=[ClipChromeSmoke]::Describe([ClipChromeSmoke]::WindowFromPoint($pt2))
+        $fixtureBox=[ClipChromeSmoke+Box]::new();[void][ClipChromeSmoke]::GetWindowRect($backdrop.Handle,[ref]$fixtureBox)
+        throw "Test backdrop ($($fixtureBox.left),$($fixtureBox.top) to $($fixtureBox.right),$($fixtureBox.bottom)) is not exposed: left ($($pt1.x),$($pt1.y)) $owner1; top ($($pt2.x),$($pt2.y)) $owner2; no diagnostic frame recorded"
     }
     $pixel = New-Object System.Drawing.Bitmap 1,4
     $graphics = [System.Drawing.Graphics]::FromImage($pixel)
@@ -236,7 +257,6 @@ try {
     # A static background belonging to the test process, not the runner's desktop apps.
     $backdrop = New-Object System.Windows.Forms.Form
     $backdrop.StartPosition = 'Manual'
-    $backdrop.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $backdrop.FormBorderStyle = 'None'
     $backdrop.ShowInTaskbar = $false
     # The resident is topmost. Keep the opaque fixture immediately below it;
@@ -244,6 +264,9 @@ try {
     $backdrop.TopMost = $true
     $backdrop.BackColor = [System.Drawing.Color]::FromArgb(26,185,210)
     $backdrop.Show()
+    # Use live physical bounds: Windows Forms Screen can cache the old virtual
+    # display size from before the hosted session changed resolution / DPI.
+    [ClipChromeSmoke]::CoverTestMonitor($backdrop.Handle)
     [System.Windows.Forms.Application]::DoEvents()
     # Model a user launching Clip from an interactive desktop. A test console
     # or first-run overlay is not evidence that the actual panel got input.
@@ -271,7 +294,7 @@ try {
     $y = $before.client.y + [int](22*$scale)
     # At 150% 420x440 DIP can fill most of the runner's display height.
     # Stay on the same monitor so restoring a valid saved position is comparable.
-    $work=[Windows.Forms.Screen]::FromHandle($hwnd).WorkingArea
+    $work=[ClipChromeSmoke]::MonitorBounds($hwnd,$true)
     $dx = -[Math]::Min([int](112*$scale), [Math]::Max(0,$before.outer.x-$work.Left-16))
     $dy = -[Math]::Min([int](78*$scale), [Math]::Max(0,$before.outer.y-$work.Top-16))
     if ([Math]::Abs($dx)+[Math]::Abs($dy) -lt 24) {throw 'The test monitor has no room for the drag gesture'}

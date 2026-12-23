@@ -36,6 +36,7 @@ public static class ClipConsentQa {
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,Input[] inputs,int size);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int cmd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
@@ -152,6 +153,9 @@ if((Test-Path $profile) -or (Test-Path $exe) -or (Test-Path (Join-Path $dir $rem
     throw 'Expected independent fixture with no Clip installation'
 }
 foreach($id in 'hub','shell','srez','path'){if(Test-Path (Join-Path $componentMarkers "native.$id.path")){throw "Not a standalone runner: $id"}}
+# Compute the pointer and the resident HWND bounds in the same physical coordinate
+# space, including after a per-monitor scale change in the hosted Win11 session.
+$previousDpi=[ClipConsentQa]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $fixture=[Windows.Forms.Form]::new()
 $fixture.Text='Clip synthetic test window'
 $fixture.ShowInTaskbar=$false
@@ -334,4 +338,5 @@ try {
     if($App -and !$App.HasExited){$App.Kill();$App.WaitForExit()}
     [ClipConsentQa]::End()
     $fixture.Dispose()
+    if($previousDpi -ne [IntPtr]::Zero){[void][ClipConsentQa]::SetThreadDpiAwarenessContext($previousDpi)}
 }
