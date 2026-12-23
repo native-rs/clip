@@ -85,10 +85,20 @@ public static class ClipEdgeFixture {
         # Pick first (newest) image with the mouse. Clipboard is still text.
         Click-InPanel 85 168
         Await {
-            $restored=[ClipReleaseFrame]::Read($fixture.Handle,$pngFmt)
+            # Clipboard ownership changes asynchronously on selection. A short
+            # OpenClipboard refusal is not a successful comparison or a mismatch.
+            # Await pumps this STA's messages between bounded attempts; never
+            # modify the clipboard to make an assertion pass.
+            try {$restored=[ClipReleaseFrame]::Read($fixture.Handle,$pngFmt)}
+            catch {
+                $ex=$_.Exception.GetBaseException()
+                if($ex -is [ComponentModel.Win32Exception] -and $ex.NativeErrorCode -in 0,5,1418){return $false}
+                throw
+            }
             $null -ne $restored -and [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$restored)) -ceq $expected
         } "$($shape.name) complete original clipboard bytes after selection"
         $records+=@{shape=$shape.name;w=$shape.w;h=$shape.h;originalSha256=$expected;restoredSha256=$expected;allCorners=$true;proportionsPreserved=$true}
+        $records | ConvertTo-Json -AsArray -Depth 3 | Set-Content (Join-Path $out 'full-originals.json') -Encoding utf8NoBOM
     }
     return $records
 }

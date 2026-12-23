@@ -25,9 +25,22 @@ public static class ClipReleaseFrame {
   [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
   [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr h);
   [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] struct Message { public IntPtr hwnd;public uint msg;public UIntPtr wp;public IntPtr lp;public uint time;public int x,y;public uint priv; }
+  [DllImport("user32.dll")] static extern bool PeekMessageW(out Message msg,IntPtr h,uint min,uint max,uint remove);
+  [DllImport("user32.dll")] static extern IntPtr GetOpenClipboardWindow();
   static void Open(IntPtr owner) {
-    for(int i=0;i<60;i++){if(OpenClipboard(owner))return;System.Threading.Thread.Sleep(35);}
-    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"Clean Windows fixture clipboard unavailable");
+    // When Clip empties our fixture clipboard, Windows can synchronously send
+    // WM_DESTROYCLIPBOARD to this STA while Clip holds the clipboard open.
+    // Pump incoming sent messages while retrying, not a blocking Thread.Sleep loop.
+    int error=0;
+    for(int i=0;i<60;i++){
+      if(OpenClipboard(owner))return;
+      error=Marshal.GetLastWin32Error();
+      Message msg;PeekMessageW(out msg,owner,0,0,0);
+      System.Threading.Thread.Sleep(35);
+    }
+    uint pid=0;GetWindowThreadProcessId(GetOpenClipboardWindow(),out pid);
+    throw new System.ComponentModel.Win32Exception(error,"Clean Windows fixture clipboard unavailable; holder PID "+pid+"; Win32 "+error);
   }
   public static void Put(IntPtr owner,uint fmt,byte[] buffer) {
     if(fmt==0 || owner==IntPtr.Zero || buffer.Length==0) throw new ArgumentException();
