@@ -16,6 +16,38 @@ using System.Runtime.InteropServices;
 public static class ClipScaleQA {
   [DllImport("user32.dll")] public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr v);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(System.IntPtr h);
+  [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct Mode {
+    [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string device;
+    public ushort spec,driver,size,extra; public uint fields;
+    public int x,y; public uint orientation,fixedOutput;
+    public short color,duplex,yres,tt,collate;
+    [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string form;
+    public ushort logPixels; public uint bits,width,height,flags,frequency,icmMethod,icmIntent,media,dither,reserved1,reserved2,panningWidth,panningHeight;
+  }
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device,int index,ref Mode mode);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int ChangeDisplaySettingsExW(string device,ref Mode mode,System.IntPtr w,uint flags,System.IntPtr l);
+  static Mode NewMode(){return new Mode{size=(ushort)Marshal.SizeOf<Mode>()};}
+  public static string EnableTestResolution(){
+    var current=NewMode(); if(!EnumDisplaySettingsW(null,-1,ref current))throw new System.Exception("No primary display mode");
+    if(current.width>=1600&&current.height>=1000)return string.Format("Current resolution {0}x{1}",current.width,current.height);
+    var list=new System.Collections.Generic.List<Mode>();var names=new System.Collections.Generic.HashSet<string>();
+    for(int i=0;;i++){
+      var m=NewMode();if(!EnumDisplaySettingsW(null,i,ref m))break;names.Add(m.width+"x"+m.height);
+      if(m.width>=1280&&m.height>=900&&m.width<=2560&&m.height<=1600&&m.orientation==current.orientation&&m.bits==current.bits)list.Add(m);
+    }
+    // Ask only for a driver-advertised resolution, test first, then apply for
+    // this disposable interactive session (no UPDATEREGISTRY / no driver install).
+    list.Sort((a,b)=>{long x=System.Math.Abs((long)a.width-1920)+System.Math.Abs((long)a.height-1080);
+      long y=System.Math.Abs((long)b.width-1920)+System.Math.Abs((long)b.height-1080);return x.CompareTo(y);});
+    foreach(var item in list){var m=item;m.fields=0x80000|0x100000;
+      if(ChangeDisplaySettingsExW(null,ref m,System.IntPtr.Zero,2,System.IntPtr.Zero)==0&&
+         ChangeDisplaySettingsExW(null,ref m,System.IntPtr.Zero,0,System.IntPtr.Zero)==0){
+        var applied=NewMode();EnumDisplaySettingsW(null,-1,ref applied);
+        return string.Format("Actual session resolution {0}x{1}; driver advertised {2}",applied.width,applied.height,string.Join(", ",names));
+      }
+    }
+    return string.Format("Driver exposes {0} (current {1}x{2}); no unsupported mode was forced",string.Join(", ",names),current.width,current.height);
+  }
 }
 '@
 $previous=[ClipScaleQA]::SetThreadDpiAwarenessContext([IntPtr](-4))
@@ -26,6 +58,8 @@ try {
   }
   $wanted=[int]($Percent*96/100)
   if ((Measure-Dpi) -eq $wanted) { Write-Host "Display is already at $Percent%";return }
+  # Small hosted desktops may only offer 100/125% at their default resolution.
+  if ($Percent -eq 150) {Write-Host ([ClipScaleQA]::EnableTestResolution());Start-Sleep -Seconds 2}
   Start-Process 'ms-settings:display'
   $deadline=(Get-Date).AddSeconds(30)
   do {
