@@ -9,6 +9,17 @@ permissions:
 env:
   NATIVE_SETUP_REV: e351ed25648f8337a7ca5b44e7a24df31ee0632a
 jobs:
+  # Run early: this isolates real Windows display capability from the packaging
+  # build, rather than discovering a blocked display only after all x64 tests.
+  win11-scale-check:
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: ./scripts/qa-runner-display-scale.ps1 -Percent 150
+        shell: pwsh
   test:
     runs-on: windows-latest
     timeout-minutes: 75

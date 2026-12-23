@@ -105,6 +105,7 @@ pub fn run() {
             if !hwnd.is_null() && pause.is_some() {
                 PostMessageW(hwnd, SET_PAUSE, usize::from(pause.unwrap_or_default()), 0);
             } else if !hwnd.is_null() && !background {
+                handoff_foreground_if_same_exe(hwnd);
                 PostMessageW(hwnd, OPEN, 0, 0);
             }
             if !mutex.is_null() {
@@ -225,6 +226,30 @@ pub fn run() {
         if !mutex.is_null() {
             CloseHandle(mutex);
         }
+    }
+}
+
+// A Start-menu launch is granted foreground rights, but its short-lived
+// secondary process is not the resident that actually owns the panel.
+// Transfer only whatever rights Windows has already granted to this launch,
+// and only to a controller running precisely this executable.
+fn handoff_foreground_if_same_exe(controller: HWND) {
+    unsafe {
+        let mut pid = 0;
+        if GetWindowThreadProcessId(controller, &mut pid) == 0 || pid == 0 { return; }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() { return; }
+        let mut a = vec![0u16; 32_768];
+        let mut b = vec![0u16; 32_768];
+        let alen = GetModuleFileNameW(null_mut(), a.as_mut_ptr(), a.len() as u32) as usize;
+        let mut blen = b.len() as u32;
+        if alen != 0 && alen < a.len()
+            && QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, b.as_mut_ptr(), &mut blen) != 0
+            && a[..alen] == b[..blen as usize]
+        {
+            AllowSetForegroundWindow(pid);
+        }
+        CloseHandle(process);
     }
 }
 
@@ -494,7 +519,7 @@ impl App {
         unsafe {
             match msg {
                 OPEN if wp != 0 && (self.hook.is_null() || lparam_expired(lp)) => (),
-                OPEN if wp != 0 && self.visible() => self.hide(true),
+                OPEN if wp != 0 && self.foreground_panel() => self.hide(true),
                 OPEN => self.show(wp == 0),
                 DISMISS
                     if !self.demo
@@ -561,7 +586,7 @@ impl App {
                     self.capture();
                 }
                 WM_HOTKEY if wp as i32 == OPEN_KEY => {
-                    if self.visible() {
+                    if self.foreground_panel() {
                         self.hide(true);
                     } else {
                         self.show(true);
@@ -657,6 +682,13 @@ impl App {
 
     fn visible(&self) -> bool {
         unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 }
+    }
+
+    fn foreground_panel(&self) -> bool {
+        unsafe {
+            let other = GetForegroundWindow();
+            self.visible() && (other == self.hwnd || IsChild(self.hwnd, other) != 0)
+        }
     }
 
     fn show(&mut self, independent_open: bool) {

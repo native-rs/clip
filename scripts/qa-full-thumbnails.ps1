@@ -11,7 +11,8 @@ public static class ClipEdgeFixture {
         for(int y=0;y<h;y++) for(int x=0;x<w;x++){
             int rgb=pixels[y*w+x]&0xffffff;
             for(int i=0;i<4;i++){
-                if(rgb!=marks[i])continue;
+                int m=marks[i]; // Allow compositor rounding, not a different colour.
+                if(Math.Abs((rgb>>16)-(m>>16))>2 || Math.Abs(((rgb>>8)&255)-((m>>8)&255))>2 || Math.Abs((rgb&255)-(m&255))>2)continue;
                 count[i]++;sx[i]+=x;sy[i]+=y;
                 left=Math.Min(left,x);right=Math.Max(right,x);
                 top=Math.Min(top,y);bottom=Math.Max(bottom,y);break;

@@ -46,15 +46,36 @@ try {
   } while ((Get-Date) -lt $deadline)
   if($matches.Count -ne 1){throw "No unique Scale selector in Windows Settings ($($matches.Count) matches); no changes made"}
   $matches[0].GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-  $optionType=[Windows.Automation.PropertyCondition]::new($type,[Windows.Automation.ControlType]::ListItem)
-  $deadline=(Get-Date).AddSeconds(8)
+  # WinUI can host the open flyout in a different top-level popup. Do not
+  # inspect or click other processes, and never guess a drop-down index.
+  $own=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$p.Id)
+  $desktop=[Windows.Automation.AutomationElement]::RootElement
+  $deadline=(Get-Date).AddSeconds(9)
+  $known=@()
   do {
-    $items=@($root.FindAll($desc,$optionType) | Where-Object {$_.Current.IsEnabled -and $_.Current.Name -match "^\s*$Percent\s*%"})
-    if ($items.Count -eq 1){break}
-    Start-Sleep -Milliseconds 200
+    $choices=@()
+    foreach($el in $desktop.FindAll($desc,$own)){
+      try {
+        $n=$el.Current.Name
+        if(!$el.Current.IsEnabled -or $el.Current.IsOffscreen -or $n -notmatch '^\s*\d{2,3}\s*%'){continue}
+        $known+=$n
+        if($n -notmatch "^\s*$Percent\s*%"){continue}
+        $candidate=$el
+        for($level=0;$level -lt 3 -and $candidate -and $candidate.Current.ProcessId -eq $p.Id;$level++) {
+          $pattern=$null
+          if($candidate.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){
+            $choices+=@{key=($candidate.GetRuntimeId() -join '.');action=$pattern};break
+          }
+          $candidate=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($candidate)
+        }
+      } catch [Windows.Automation.ElementNotAvailableException] {continue}
+    }
+    $options=@($choices | Sort-Object -Property { $_.key } -Unique)
+    if($options.Count -eq 1){break}
+    Start-Sleep -Milliseconds 180
   } while ((Get-Date) -lt $deadline)
-  if($items.Count -ne 1){throw "Scale option $Percent% unavailable; no changes made"}
-  $items[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  if($options.Count -ne 1){throw "Scale option $Percent% is not uniquely selectable. Visible Windows Settings options: $(($known | Sort-Object -Unique) -join ', '); no changes made"}
+  $options[0].action.Select()
   $deadline=(Get-Date).AddSeconds(12)
   do {Start-Sleep -Milliseconds 300; $actual=Measure-Dpi} while($actual -ne $wanted -and (Get-Date) -lt $deadline)
   if ($actual -ne $wanted){throw "Display is $actual DPI, not $wanted; do not report $Percent% coverage"}

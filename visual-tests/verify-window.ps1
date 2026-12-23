@@ -42,6 +42,20 @@ public static class ClipChromeSmoke {
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+    delegate bool EnumProc(IntPtr h,IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f,IntPtr p);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder s,int n);
+    public static string Describe(IntPtr h) {
+        uint p;GetWindowThreadProcessId(h,out p);var s=new System.Text.StringBuilder(100);GetClassName(h,s,s.Capacity);
+        Box b;GetClientRect(h,out b);return String.Format("hwnd={0} pid={1} class={2} size={3}x{4}",h,p,s,b.right,b.bottom);
+    }
+    public static IntPtr VisiblePanel(int pid) {
+        IntPtr found=IntPtr.Zero;int matches=0;
+        EnumWindows((h,arg)=>{uint p;Box b;GetWindowThreadProcessId(h,out p);
+            if(p==(uint)pid && IsWindowVisible(h) && GetClientRect(h,out b) && b.right>=180 && b.bottom>=220){found=h;matches++;}
+            return true;},IntPtr.Zero);return matches==1?found:IntPtr.Zero;
+    }
     public static bool Hits(IntPtr hwnd,int x,int y) { return WindowFromPoint(new Point {x=x,y=y}) == hwnd; }
 }
 '@
@@ -183,10 +197,14 @@ function Start-Panel {
         Wait-Until {
             $p.Refresh()
             if ($p.HasExited) { throw "Clip exited ($($p.ExitCode))" }
-            $p.MainWindowHandle -ne [IntPtr]::Zero -and [ClipChromeSmoke]::IsWindowVisible($p.MainWindowHandle)
+            [ClipChromeSmoke]::VisiblePanel($p.Id) -ne [IntPtr]::Zero
         } 'Clip panel not visible'
-        if (!$shell.AppActivate($p.Id)) { throw 'Cannot focus Clip panel' }
-        Wait-Until { [ClipChromeSmoke]::GetForegroundWindow() -eq $p.MainWindowHandle } 'Foreground is not Clip'
+        $script:measuredPanel=[ClipChromeSmoke]::VisiblePanel($p.Id)
+        # Process.MainWindowHandle/AppActivate can select the emulated helper on
+        # Win11 ARM. Verify the actual rendered, visible top-level window instead.
+        if ([ClipChromeSmoke]::GetForegroundWindow() -ne $measuredPanel -and !$InstalledResident) { [void]$shell.AppActivate($p.Id) }
+        try {Wait-Until { [ClipChromeSmoke]::GetForegroundWindow() -eq $measuredPanel } 'Foreground is not Clip'}
+        catch {throw "Foreground is not resident: expected $([ClipChromeSmoke]::Describe($measuredPanel)), actual $([ClipChromeSmoke]::Describe([ClipChromeSmoke]::GetForegroundWindow()))"}
         return $p
     } catch { if (!$p.HasExited) { $p.Kill() }; throw }
 }
@@ -227,7 +245,7 @@ try {
     $backdrop.Show()
     [System.Windows.Forms.Application]::DoEvents()
     $p = Start-Panel
-    $hwnd = $p.MainWindowHandle
+    $hwnd = $measuredPanel
     $before = Read-Chrome $hwnd
     $before | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM (Join-Path $out "$Theme-before-geometry.json")
     Assert-TabInk $before $false
@@ -287,7 +305,7 @@ try {
     # Same setting format as Hub. An unrelated component must not override Clip.
     @('accent.clip=teal','accent.flow=orange') | Set-Content -Encoding utf8NoBOM (Join-Path $core 'look.v1.txt')
     $p2 = Start-Panel
-    $reopened = Read-Chrome $p2.MainWindowHandle
+    $reopened = Read-Chrome $measuredPanel
     Assert-TabInk $reopened $true
     Save-EdgeFrame $reopened 'reopened'
     if ($reopened.outer.x -ne $after.outer.x -or $reopened.outer.y -ne $after.outer.y) { throw 'Reopened Clip did not restore its position' }
