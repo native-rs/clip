@@ -57,9 +57,12 @@ try {
     try {return [ClipScaleQA]::GetDpiForWindow($f.Handle)} finally {$f.Dispose()}
   }
   $wanted=[int]($Percent*96/100)
+  # Use one physical monitor size for both test cases. At the 1024x768
+  # factory resolution a startup overlay can occupy every visible pixel.
+  # Never dismiss/click it or accept any system prompts. The mode is supplied
+  # by the disposable VM's own driver, is session-only and verified separately.
+  Write-Host ([ClipScaleQA]::EnableTestResolution());Start-Sleep -Seconds 2
   if ((Measure-Dpi) -eq $wanted) { Write-Host "Display is already at $Percent%";return }
-  # Small hosted desktops may only offer 100/125% at their default resolution.
-  if ($Percent -eq 150) {Write-Host ([ClipScaleQA]::EnableTestResolution());Start-Sleep -Seconds 2}
   Start-Process 'ms-settings:display'
   $deadline=(Get-Date).AddSeconds(30)
   do {

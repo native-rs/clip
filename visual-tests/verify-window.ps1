@@ -276,8 +276,15 @@ try {
         if($current -match '(?i)process=(LockApp|LogonUI|consent|CredentialUIBroker|winlogon)\b') {
             throw "Hosted session is not an unlocked input desktop: $current"
         }
-        $area=$backdrop.Bounds;$xx=$area.Left+28;$yy=$area.Top+28
-        if(![ClipChromeSmoke]::Hits($backdrop.Handle,$xx,$yy)) {throw "Foreground fixture cannot receive input; current: $current"}
+        $area=[ClipChromeSmoke]::MonitorBounds($backdrop.Handle,$false)
+        $exposed=$null
+        foreach($xy in @(@(0.75,0.5),@(0.25,0.5),@(0.9,0.9),@(0.1,0.1))){
+            $xx=$area.left+[int](($area.right-$area.left)*$xy[0]);$yy=$area.top+[int](($area.bottom-$area.top)*$xy[1])
+            if([ClipChromeSmoke]::Hits($backdrop.Handle,$xx,$yy)){$exposed=@($xx,$yy);break}
+        }
+        if(!$exposed){throw "Foreground fixture cannot receive input; current: $current"}
+        $xx=$exposed[0];$yy=$exposed[1]
+        if(![ClipChromeSmoke]::Hits($backdrop.Handle,$xx,$yy)){throw 'The fixture lost the point before activation'}
         [void][ClipChromeSmoke]::SetCursorPos($xx,$yy)
         [ClipChromeSmoke]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
         [ClipChromeSmoke]::mouse_event(4,0,0,0,[UIntPtr]::Zero)

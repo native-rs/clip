@@ -22,6 +22,8 @@ jobs:
         shell: pwsh
       - run: ./scripts/qa-runner-display-scale.ps1 -Percent 150
         shell: pwsh
+      - run: ./scripts/qa-win11-input-capability.ps1 -Scale 150
+        shell: pwsh
   test:
     runs-on: windows-latest
     timeout-minutes: 75
@@ -473,6 +475,7 @@ jobs:
         run: |
           ./scripts/qa-win11-desktop.ps1
           ./scripts/qa-runner-display-scale.ps1 -Percent ${{ matrix.scale }}
+          ./scripts/qa-win11-input-capability.ps1 -Scale ${{ matrix.scale }}
       - name: Check packaged x64 resident on Windows 11 ARM64 (emulated application)
         shell: pwsh
         run: |
@@ -489,6 +492,10 @@ jobs:
           $exe=Join-Path $dir 'Buffer.exe'
           if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $family.exe_sha256){throw 'Wrong installed x64 executable'}
           try {
+            if ('${{ steps.client_desktop.outputs.interactive }}' -ceq 'false') {
+              Write-Warning 'Verified packaged install and executable hash only; interactive Windows 11 checks NOT TESTED (pre-install system overlay)'; return
+            }
+            if ('${{ steps.client_desktop.outputs.interactive }}' -cne 'true') {throw 'No trusted pre-install desktop classification'}
             foreach($theme in 'light','dark'){
               ./visual-tests/verify-window.ps1 -Executable $exe -Theme $theme -RequireClientFit -InstalledResident -OutputDirectory 'target/win11-arm'
               $observed=Get-Content "target/win11-arm/$theme-geometry.json" -Raw | ConvertFrom-Json
@@ -505,7 +512,7 @@ jobs:
       - name: Verify Win+V consent, real foreground, disable, and release on Windows 11
         # A visual-fixture failure is not evidence that the actual shortcut failed.
         # Both tests must succeed; the latter still requires a clean/unlocked desktop.
-        if: ${{ !cancelled() && steps.client_desktop.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.client_desktop.outcome == 'success' && steps.client_desktop.outputs.interactive == 'true' }}
         shell: pwsh
         run: |
           ./scripts/qa-win11-desktop.ps1
