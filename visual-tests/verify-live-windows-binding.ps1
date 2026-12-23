@@ -324,7 +324,7 @@ try {
     [ordered]@{
         schema='native.binding-evidence.v1'; repository_id=[long]$env:GITHUB_REPOSITORY_ID; component='native.clip';
         tag="v$version"; source_commit=$provenance.source; sdk_rev=$provenance.sdk; bridge_rev=$provenance.bridge;
-        scenario=$Scenario; platform='windows-x64'; packages=@(
+        scenario=$Scenario; platform='windows-x64'; hostArch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString(); hostOS=(Get-CimInstance Win32_OperatingSystem).Caption; packages=@(
             [ordered]@{family=$kind; asset_name=$package.Name; asset_bytes=$package.Length; asset_sha256=$binding.setup_sha256;
                 installed_exe=$engine.Name; installed_exe_bytes=$engineBytes; installed_exe_sha256=$knownHash;
                 arp_identity=$arp; windows_run_id=[long]$env:GITHUB_RUN_ID}

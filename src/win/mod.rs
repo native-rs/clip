@@ -495,7 +495,7 @@ impl App {
             match msg {
                 OPEN if wp != 0 && (self.hook.is_null() || lparam_expired(lp)) => (),
                 OPEN if wp != 0 && self.visible() => self.hide(true),
-                OPEN => self.show(),
+                OPEN => self.show(wp == 0),
                 DISMISS
                     if !self.demo
                         && !self.moving
@@ -564,7 +564,7 @@ impl App {
                     if self.visible() {
                         self.hide(true);
                     } else {
-                        self.show();
+                        self.show(true);
                     }
                 }
                 WM_HOTKEY if wp as i32 == NEXT_KEY => self.next(),
@@ -659,7 +659,7 @@ impl App {
         unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 }
     }
 
-    fn show(&mut self) {
+    fn show(&mut self, independent_open: bool) {
         if let Some(ui) = &self.ui {
             ui.send(
                 "appearance",
@@ -678,9 +678,18 @@ impl App {
             }
             self.status = "";
             if !self.demo {
-                // Retry a failed registration or an unreadable local integration
-                // preference on an explicit reopen, never by polling or inventing consent.
-                let _ = self.reconcile_windows_binding(integration::requested());
+                // Windows can silently remove a timed-out low-level keyboard
+                // hook without clearing our HHOOK. An independent open (the
+                // shortcut, Start menu or second instance) re-arms only with
+                // persisted consent AND an enabled, readable component.
+                // Never re-arm in a loop or inside the Win+V chord itself.
+                let enabled = integration::requested();
+                if independent_open && enabled == Some(true) && !self.hook.is_null()
+                    && consent::allows_win_v(&store::directory())
+                {
+                    disable_hook(&mut self.hook);
+                }
+                let _ = self.reconcile_windows_binding(enabled);
             }
             if !self.demo && !self.paused && self.sequence != GetClipboardSequenceNumber() {
                 self.clip_retries = 0;
@@ -1122,7 +1131,7 @@ impl App {
         if let Some(&id) = self.queue.front() {
             self.start_copy(id, false, true, false);
         } else {
-            self.show();
+            self.show(false);
             self.view = View::Queue;
             self.refresh(true);
         }

@@ -445,18 +445,22 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: preview-setup
-          path: candidate
+          path: dist/packages
       - uses: actions/download-artifact@v6
         with:
           name: package-digests
           path: checks
+      - uses: actions/download-artifact@v6
+        with:
+          name: windows-binding-probe
+          path: verify
       - name: Check packaged x64 resident on Windows 11 ARM64 (emulated application)
         shell: pwsh
         run: |
           ./scripts/qa-runner-display-scale.ps1 -Percent ${{ matrix.scale }}
           $build=Get-Content 'checks/binding-build.json' -Raw | ConvertFrom-Json
           $family=$build.payloads.'native-preview'
-          $installer=(Resolve-Path "candidate/Clip-Preview-Setup-$($build.version)-x64.exe").Path
+          $installer=(Resolve-Path "dist/packages/Clip-Preview-Setup-$($build.version)-x64.exe").Path
           if((Get-FileHash $installer -Algorithm SHA256).Hash -ine $family.setup_sha256){throw 'Wrong packaged installer'}
           $os=Get-CimInstance Win32_OperatingSystem
           if($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000){throw 'This is not Windows 11 client'}
@@ -480,6 +484,11 @@ jobs:
             $p=Start-Process "$dir/Uninstall.exe" -ArgumentList '/silent' -PassThru -Wait
             if($p.ExitCode){throw 'Clean-up failed'}
           }
+      - name: Verify Win+V consent, real foreground, disable, and release on Windows 11
+        shell: pwsh
+        run: |
+          pwsh -NoLogo -NoProfile -STA -File ./visual-tests/verify-live-windows-binding.ps1 -Family native-preview -Probe verify/verify_windows_binding.exe -Scenario clean
+          if($LASTEXITCODE){exit $LASTEXITCODE}
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -487,6 +496,7 @@ jobs:
           path: |
             target/win11-arm/*.png
             target/win11-arm/*.json
+            binding-evidence/*.json
           if-no-files-found: warn
 
   preview:
