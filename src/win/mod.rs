@@ -296,7 +296,7 @@ unsafe extern "system" fn subclass(
             }
         }
         if msg == EXIT {
-            with_app(|app| app.shutdown());
+            if with_app(|app| app.shutdown()) == Some(false) { return 0; }
             RemoveWindowSubclass(hwnd, Some(subclass), id);
             PostQuitMessage(0);
             return 0;
@@ -1336,16 +1336,24 @@ impl App {
         }
     }
 
-    fn shutdown(&mut self) {
-        if let Some(writer) = self.writer.take() {
-            self.disk_error = !writer.finish(&self.history);
+    fn shutdown(&mut self) -> bool {
+        if let Some(writer) = &mut self.writer {
+            if !writer.finish(&self.history) {
+                self.disk_error = true;
+                if !self.visible() { self.show(false); }
+                self.status = "Не удалось сохранить историю для выхода. Проверь диск и повтори.";
+                self.redraw();
+                return false;
+            }
         }
+        self.writer.take();
         disable_hook(&mut self.hook);
         unsafe {
             UnregisterHotKey(self.hwnd, OPEN_KEY);
             UnregisterHotKey(self.hwnd, NEXT_KEY);
             RemoveClipboardFormatListener(self.hwnd);
         }
+        true
     }
 }
 

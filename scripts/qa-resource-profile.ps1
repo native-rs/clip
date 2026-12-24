@@ -141,6 +141,9 @@ try {
      Exec-Wait $old '/silent'
      if((Get-FileHash $exe -Algorithm SHA256).Hash -ine $versions['0.9.12'].exe){throw 'Wrong loaded legacy executable'}
      try{
+       $exclude=[ClipResource]::RegisterClipboardFormatW('ExcludeClipboardContentFromMonitorProcessing')
+       [ClipResource]::Put($fixture.Handle,[uint32[]]@(13,$exclude),[byte[][]]@([Text.Encoding]::Unicode.GetBytes("not the earlier image`0"),[BitConverter]::GetBytes([uint32]1)))
+       if([ClipResource]::Read($fixture.Handle,$pngFmt)){throw 'PNG must be absent before legacy restore'}
        Start-Resident;Start-Sleep -Milliseconds 900;$fixture.Activate();[void][ClipResource]::SetForegroundWindow($fixture.Handle);Wait-Until {[ClipResource]::GetForegroundWindow() -eq $fixture.Handle} 'Downgrade fixture focus';$shell.SendKeys('^%v');Focus-App;Start-Sleep -Milliseconds 500
        [ClipResource]::Click([ClipResource]::GetForegroundWindow(),164,99);Start-Sleep -Milliseconds 1000;Focus-App;[ClipResource]::Click([ClipResource]::GetForegroundWindow(),85,165)
        Wait-Until {try{(&$sha ([ClipResource]::Read($fixture.Handle,$pngFmt))) -ceq $lastOriginal}catch{return $false}} 'Released .9.12 could not restore candidate checkpoint PNG' 12

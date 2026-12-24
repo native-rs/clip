@@ -272,7 +272,7 @@ impl JournalStore {
 }
 
 #[derive(Default)]
-struct Pending { newest: Option<History>, closed: bool, clean_finish: bool }
+struct Pending { newest: Option<History>, closed: bool, finish: Option<std::sync::mpsc::SyncSender<bool>> }
 // Exactly one active snapshot and one replaceable pending snapshot. The old
 // unbounded mpsc could retain many evicted original pictures until an I/O stall
 // cleared. This preserves existing latest-state coalescing without dropping an
@@ -288,10 +288,18 @@ impl Writer {
         let worker=thread::spawn(move|| {
             let(lock,wake)=&*reader;
             loop {
-                let (latest,closed,clean)={let mut s=wake.wait_while(lock.lock().unwrap(),|s|s.newest.is_none()&&!s.closed).unwrap();(s.newest.take(),s.closed,s.clean_finish)};
+                let (latest,closed,finish)={let mut s=wake.wait_while(lock.lock().unwrap(),|s|s.newest.is_none()&&!s.closed).unwrap();(s.newest.take(),s.closed,s.finish.take())};
                 if let Some(history)=latest {
-                    let result=store.save(&history).and_then(|_|if closed&&clean{store.checkpoint(&history)}else{Ok(())});
+                    let result=store.save(&history).and_then(|_|if finish.is_some(){store.checkpoint(&history)}else{Ok(())});
                     report(result.is_ok());
+                    if let Some(reply)=finish {
+                        let ok=result.is_ok();
+                        let _=reply.send(ok);
+                        // A failed legacy finalizer leaves the resident writer
+                        // alive. Do NOT allow an installer to downgrade to an
+                        // older build while newest history is only in the WAL.
+                        if ok{return true;}
+                    }
                     if closed{return result.is_ok();}
                 } else if closed {return true;}
             }
@@ -305,9 +313,19 @@ impl Writer {
     // The regular --exit and updater shutdown path produces old-format data,
     // so old builds can read every successfully checkpointed entry on downgrade.
     // A hard-killed process instead recovers the last durable delta in new Clip.
-    pub fn finish(mut self,history:&History)->bool {
-        {let(lock,wake)=&*self.shared;let mut s=lock.lock().unwrap();s.newest=Some(history.clone());s.closed=true;s.clean_finish=true;wake.notify_one();}
-        self.worker.take().and_then(|t|t.join().ok()).unwrap_or(false)
+    pub fn finish(&mut self,history:&History)->bool {
+        let(tx,rx)=std::sync::mpsc::sync_channel(1);
+        {let(lock,wake)=&*self.shared;let mut s=lock.lock().unwrap();if s.closed||self.worker.as_ref().is_none_or(|w|w.is_finished()){return false;}s.newest=Some(history.clone());s.finish=Some(tx);wake.notify_one();}
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(true)=>break,
+                Ok(false)|Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>return false,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>if self.worker.as_ref().is_none_or(|w|w.is_finished()){return false;},
+            }
+        }
+        let result=self.worker.take().and_then(|w|w.join().ok()).unwrap_or(false);
+        self.shared.0.lock().unwrap().closed=true;
+        result
     }
 }
 impl Drop for Writer {
@@ -381,7 +399,7 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("history.dat");let(mut h,mut j)=open(&path).unwrap();add(&mut h,"base");j.save(&h).unwrap();let expected=h.clone();
         let lock=OpenOptions::new().read(true).share_mode(0).open(&j.journal_path).unwrap();
-        let(tx,rx)=std::sync::mpsc::channel();let writer=Writer::start(j,move|ok|{let _=tx.send(ok);});
+        let(tx,rx)=std::sync::mpsc::channel();let mut writer=Writer::start(j,move|ok|{let _=tx.send(ok);});
         add(&mut h,"blocked");writer.submit(&h);assert!(!rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap());
         drop(lock);let(unchanged,_)=open(&path).unwrap();equal(&expected,&unchanged);
         for n in 0..20{add(&mut h,&format!("distinct {n}"));writer.submit(&h);assert!(writer.shared.0.lock().unwrap().newest.iter().count()<=1);}
@@ -394,6 +412,16 @@ mod tests {
         let baseline=read(&path).unwrap();let lock=OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
         add(&mut h,"durable new text");j.save(&h).unwrap();assert!(j.checkpoint(&h).is_err());
         drop(lock);assert_eq!(read(&path).unwrap(),baseline);let(recovered,mut j)=open(&path).unwrap();equal(&h,&recovered);j.checkpoint(&h).unwrap();let(legacy,_)=load_legacy(&path).unwrap();equal(&h,&legacy);
+    }
+
+    #[test]
+    fn finalizer_must_not_approve_downgrade_until_checkpoint_is_durable(){
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("history.dat");let(mut h,mut j)=open(&path).unwrap();add(&mut h,"older baseline");j.save(&h).unwrap();j.checkpoint(&h).unwrap();
+        let lock=OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();let mut writer=Writer::start(j,|_|{});
+        add(&mut h,"new durable item");assert!(!writer.finish(&h));assert!(writer.worker.is_some());
+        drop(lock);let(recovered,_)=open(&path).unwrap();equal(&h,&recovered);
+        add(&mut h,"after unlock");assert!(writer.finish(&h));let(legacy,_)=load_legacy(&path).unwrap();equal(&h,&legacy);
     }
 
 }
