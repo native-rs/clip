@@ -4,7 +4,7 @@ param([Parameter(Mandatory)][ValidateSet(100,150)][int]$Scale)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_REPOSITORY -cne 'native-rs/clip' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows' -or !$env:GITHUB_OUTPUT -or (Get-Process Buffer -ErrorAction SilentlyContinue)){throw 'Only before Clip is installed/started on a disposable hosted desktop'}
 $os=Get-CimInstance Win32_OperatingSystem
-if($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000){throw 'Expected Windows 11 client'}
+if($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000 -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -cne 'Arm64'){throw 'Expected Windows 11 ARM64 client'}
 ./scripts/qa-win11-desktop.ps1
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
@@ -39,13 +39,13 @@ try{
  $hwnd=$fixture.Handle;$dpi=[ClipCapability]::GetDpiForWindow($hwnd)
  if($dpi -ne $Scale*96/100){throw "Test form is $dpi DPI, not $Scale percent"}
  $owners=@(foreach($a in 0.15,0.5,0.85){foreach($b in 0.15,0.5,0.85){[ClipCapability]::At(($m.L+[int](($m.R-$m.L)*$a)),($m.T+[int](($m.B-$m.T)*$b)))}})
- $unique=@($owners | Sort-Object -Unique);$interactive=$true;$reason='';$signer=$null
+ $unique=@($owners | Sort-Object -Unique);$interactive=$true;$reason='';$signer=$null;$source=$null;$class=$null
  if($unique.Count -eq 1 -and $unique[0] -ne $hwnd){
     $cover=$unique[0];$box=[ClipCapability+Rect]::new()
     if(![ClipCapability]::GetWindowRect($cover,[ref]$box)){throw 'Unrecognised desktop occlusion'}
     $process=Get-Process -Id ([ClipCapability]::Pid($cover)) -ErrorAction Stop
-    $source=$process.Path;$official=Join-Path $env:SystemRoot 'System32/WWAHost.exe'
-    if($source -ine [IO.Path]::GetFullPath($official) -or [ClipCapability]::Class($cover) -cne 'Windows.UI.Core.CoreWindow' -or
+    $source=$process.Path;$official=Join-Path $env:SystemRoot 'System32/WWAHost.exe';$class=[ClipCapability]::Class($cover)
+    if($source -ine [IO.Path]::GetFullPath($official) -or $class -cne 'Windows.UI.Core.CoreWindow' -or
        $box.L -gt $m.L -or $box.T -gt $m.T -or $box.R -lt $m.R -or $box.B -lt $m.B){throw "Unexpected host covers test form: $($process.Name), $([ClipCapability]::Class($cover)); no passing or blocked product result"}
     $signature=Get-AuthenticodeSignature -LiteralPath $source
     if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)'){throw 'Full-screen host identity could not be verified'}
@@ -53,9 +53,10 @@ try{
     $reason='Before Clip was started, Microsoft Windows WWAHost covered a full-screen test form at all 9 probe points. No product UI or input verdict is possible.'
  }elseif($unique.Count -ne 1 -or $unique[0] -ne $hwnd){throw 'Test form is partly occluded by an unexpected window; cannot classify host'}
  $status=if($interactive){'available'}else{'not-tested-host-overlay'}
- $proof=[ordered]@{status=$status;beforeProductLaunch=$true;scale=$Scale;dpi=$dpi;os=$os.Caption;hostArch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString();monitorWidth=$m.R-$m.L;monitorHeight=$m.B-$m.T;probeCount=$owners.Count;reason=$reason;systemHostSigner=$signer}
+ $proof=[ordered]@{status=$status;beforeProductLaunch=$true;scale=$Scale;dpi=$dpi;os=$os.Caption;hostArch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString();monitorWidth=$m.R-$m.L;monitorHeight=$m.B-$m.T;probeCount=$owners.Count;reason=$reason;systemHostSigner=$signer;systemHostPath=$source;systemRoot=$env:SystemRoot;systemHostClass=$class}
  $dest=(New-Item -ItemType Directory -Force target/win11-arm).FullName
  $proof | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dest 'desktop-capability.json') -Encoding utf8NoBOM
+ "eligible=true" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8NoBOM
  "interactive=$($interactive.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8NoBOM
  if(!$interactive){Write-Warning $reason;"**Windows 11 ARM64 at $Scale%: NOT TESTED (host overlay).** $reason" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8NoBOM}
  Write-Host ($proof | ConvertTo-Json -Compress)

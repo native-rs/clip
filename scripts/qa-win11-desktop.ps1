@@ -1,5 +1,6 @@
 # Passive host diagnostic. Never unlocks a session or interacts with a system overlay.
 if ($env:GITHUB_REPOSITORY -cne 'native-rs/clip' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {throw 'Expected disposable CI desktop'}
+if(-not ('ClipInputDesktop' -as [type])){
 Add-Type -TypeDefinition @'
 using System;using System.Diagnostics;using System.Runtime.InteropServices;using System.Text;
 public static class ClipInputDesktop {
@@ -18,6 +19,7 @@ public static class ClipInputDesktop {
     }
 }
 '@
+}
 $state=[ClipInputDesktop]::Describe()
 Write-Host $state
 if($state -match '(?i)foreground process=(LockApp|LogonUI|consent|CredentialUIBroker|winlogon);' -or
