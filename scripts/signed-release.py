@@ -1,6 +1,11 @@
 """Publish only the exact separately attested stable Clip draft.
 
-No signing or OIDC authority in this script. Only main-push release jobs call
+No signing or OIDC authority in this script. The GitHub API exposes no CAS for
+release promotion: an independently authorized repository writer could still
+race between a check and a write. Rechecking before and after each mutation
+limits unintended actions to the exact numeric draft, not a replacement tag.
+This workflow is not a defense against compromised authorized producers or
+deliberate edits by administrators. Only main-push release jobs call
 its write modes, and those jobs have no signing privilege. Validation helpers
 are tested on pull requests without network credentials.
 """
@@ -139,9 +144,20 @@ def draft_state(release, tag, commit, names, expected_id=None):
     return asset_map(release, names)
 
 
+def exact_tag(tag, commit):
+    semver(tag)
+    ref = api(BASE + "/git/ref/tags/" + tag)
+    # This pipeline creates only lightweight tags. A branch of identical name,
+    # an annotated/unpeeled tag, or a moved/deleted tag is never accepted.
+    require(ref["ref"]=="refs/tags/"+tag and ref["object"]["type"]=="commit"
+        and ref["object"]["sha"]==commit, "exact lightweight tag does not identify this commit")
+
+
 def current(tag, commit):
-    require(api(BASE + "/commits/main")["sha"] == commit, "main has advanced")
-    require(api(BASE + "/commits/" + tag)["sha"] == commit, "tag does not resolve to the build commit")
+    main=api(BASE+"/git/ref/heads/main")
+    require(main["ref"]=="refs/heads/main" and main["object"]["type"]=="commit"
+        and main["object"]["sha"]==commit, "main has advanced")
+    exact_tag(tag,commit)
     require(semver(api(BASE + "/releases/latest")["tag_name"]) < semver(tag), "refusing to replace current/newer stable release")
 
 
@@ -157,6 +173,54 @@ def validate_bytes(assets, files):
         require(len(b) == assets[name]["size"] and sha(b) == assets[name]["sha256"], "release bytes mismatch: " + name)
 
 
+def recheck_draft(tag, commit, release_id, names):
+    require(positive(release_id), "invalid draft release ID")
+    current(tag, commit)
+    release = api(f"{BASE}/releases/{release_id}")
+    other = exact_release(tag)
+    require(other is not None and other["id"] == release_id, "release tag no longer identifies this draft")
+    actual = draft_state(release, tag, commit, names, release_id)
+    require(draft_state(other, tag, commit, names, release_id) == actual, "inconsistent release snapshots")
+    return actual
+
+
+def upload_asset(release_id, name, path):
+    # Upload only to the reviewed numeric ID; never follow a mutable tag or URL
+    # returned by GitHub. Refuse redirects, duplicates, or mismatching response.
+    import urllib.parse
+    import urllib.request
+    require(positive(release_id) and re.fullmatch(r"[A-Za-z0-9._-]+", name), "invalid upload target")
+    raw = path.read_bytes()
+    require(0 < len(raw) <= MAX_INSTALLER, "invalid asset bytes")
+    class DenyRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            raise ValueError("unexpected upload redirect")
+    url = f"https://uploads.github.com/{BASE}/releases/{release_id}/assets?"+urllib.parse.urlencode({"name":name})
+    req = urllib.request.Request(url, data=raw, method="POST", headers={
+        "Authorization": "Bearer "+os.environ["GH_TOKEN"],
+        "Content-Type":"application/octet-stream", "Accept":"application/vnd.github+json",
+        "X-GitHub-Api-Version":"2022-11-28", "User-Agent":"native-clip-release"})
+    with urllib.request.build_opener(DenyRedirect()).open(req, timeout=120) as response:
+        require(response.status == 201, "unexpected asset upload status")
+        payload = response.read(64*1024+1)
+        require(len(payload)<=64*1024, "overlarge upload receipt")
+    uploaded = asset_map({"assets":[decode(payload)]},[name])[name]
+    require(uploaded["size"]==len(raw) and uploaded["sha256"]==sha(raw), "upload receipt bytes mismatch")
+    return uploaded
+
+
+def attach_exact(tag, commit, release_id, prior, paths):
+    # Check before and after *each* POST; on a 422 or any mismatch leave the
+    # draft untouched from that point onward instead of clobbering/deleting.
+    require(not set(prior).intersection(paths), "refusing to overwrite release asset")
+    expected = dict(prior)
+    for name, path in paths.items():
+        require(recheck_draft(tag,commit,release_id,list(expected))==expected, "draft changed before upload")
+        expected[name] = upload_asset(release_id,name,path)
+        require(recheck_draft(tag,commit,release_id,list(expected))==expected, "draft changed after upload")
+    return expected
+
+
 def prepare():
     commit, rid, attempt = identity()
     ver = version()
@@ -166,10 +230,12 @@ def prepare():
     if found is not None and found["draft"] is False:
         require(found["prerelease"] is False, "existing tag is not stable")
         asset_map(found, files + [MANIFEST, BUNDLE])
-        print("Already published signed stable version; no metadata or asset was changed.")
+        print("Existing stable release with the expected asset names; no metadata or asset was changed.")
         output(proceed="false")
         return
-    require(api(BASE + "/commits/main")["sha"] == commit, "main advanced before draft")
+    main=api(BASE+"/git/ref/heads/main")
+    require(main["ref"]=="refs/heads/main" and main["object"]["type"]=="commit"
+        and main["object"]["sha"]==commit, "main advanced before draft")
     require(semver(api(BASE + "/releases/latest")["tag_name"]) < semver(tag), "new version must be newer")
     for name in installers(ver):
         dest = Path("publish") / name
@@ -192,12 +258,17 @@ def prepare():
         api(BASE + "/git/refs", "--method", "POST", "-f", "ref=refs/tags/" + tag, "-f", "sha=" + commit)
     current(tag, commit)
     if found is None:
-        run("gh", "release", "create", tag, *(str(p) for p in paths.values()),
-            "--draft", "--verify-tag", "--target", commit, "--title", "Clip " + ver, "--notes-file", str(notes))
-        found = exact_release(tag)
-    assets = draft_state(found, tag, commit, files)
+        found = api(BASE + "/releases", "--method", "POST", "-f", "tag_name="+tag,
+            "-f", "target_commitish="+commit, "-f", "name=Clip "+ver, "-F", f"body=@{notes}",
+            "-F", "draft=true", "-F", "prerelease=false")
+        release_id=found["id"]
+        require(draft_state(found,tag,commit,[],release_id)=={}, "new draft is not empty")
+        assets=attach_exact(tag,commit,release_id,{},paths)
+    else:
+        release_id=found["id"]
+        assets=draft_state(found,tag,commit,files,release_id)
     validate_bytes(assets, paths)
-    current(tag, commit)
+    require(recheck_draft(tag,commit,release_id,files)==assets, "draft changed before receipt")
     data = dict(schema="native.clip.release-draft.v1", repo=REPO, commit=commit, tag=tag, run=rid,
                 attempt=attempt, release_id=found["id"], assets=assets)
     raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -259,7 +330,7 @@ def check_verified(result, pin, commit, rid, attempt, manifest_sha):
     s = v["statement"]
     require(s["_type"]=="https://in-toto.io/Statement/v1" and s["predicateType"]=="https://slsa.dev/provenance/v1"
             and s["subject"]==[{"name":MANIFEST,"digest":{"sha256":manifest_sha}}], "wrong signed statement/subject")
-    require(any(t.get("type") == "Tlog" and t.get("uri") == "https://rekor.sigstore.dev" and t.get("timestamp")
+    require(any(t.get("type") == "Tlog" and t.get("uri") in ("https://rekor.sigstore.dev","https://log2025-1.rekor.sigstore.dev") and t.get("timestamp")
         for t in v["verifiedTimestamps"]), "no verified public signing timestamp")
 
 
@@ -282,9 +353,7 @@ def finalize():
         and receipt["release_id"]==int(env["DRAFT_RELEASE_ID"]), "old/foreign draft receipt")
     files=expected_names(ver)
     def recheck(names):
-        current(tag,commit)
-        r=api(f"{BASE}/releases/{receipt['release_id']}")
-        return draft_state(r,tag,commit,names,receipt["release_id"])
+        return recheck_draft(tag,commit,receipt["release_id"],names)
     require(recheck(files)==receipt["assets"], "draft changed before signature verification")
     signed=download_zip(int(env["SIGNED_ARTIFACT_ID"]),env["SIGNED_ARTIFACT_DIGEST"],f"native-binding-signed-manifest-attempt-{attempt}",
         [MANIFEST,BUNDLE],commit,rid)
@@ -327,9 +396,7 @@ def finalize():
             "--source-digest",commit,"--cert-oidc-issuer",ISSUER,"--deny-self-hosted-runners","--format","json"))
         check_verified(result,pin,commit,rid,attempt,env["MANIFEST_SHA"])
         require(recheck(files)==receipt["assets"],"draft changed during verification")
-        # No --clobber: never replace already attached data.
-        run("gh","release","upload",tag,str(m),str(b))
-        attached=recheck(files+[MANIFEST,BUNDLE])
+        attached=attach_exact(tag,commit,receipt["release_id"],receipt["assets"],{MANIFEST:m,BUNDLE:b})
         require({n:attached[n] for n in files}==receipt["assets"],"original installers changed after attach")
         validate_bytes(attached,{MANIFEST:m,BUNDLE:b})
         # Final prepublication validation uses the *same* exact draft ID.
@@ -340,10 +407,15 @@ def finalize():
         latest=api(BASE+"/releases/latest")
         if released["draft"] is False and latest["id"]==receipt["release_id"]: break
         time.sleep(2)
-    require(released["draft"] is False and released["prerelease"] is False and released["tag_name"]==tag
-        and latest["id"]==receipt["release_id"] and asset_map(released,files+[MANIFEST,BUNDLE])==attached,
-        "public release mismatch")
-    require(api(BASE+"/commits/"+tag)["sha"]==commit,"published commit mismatch")
+    def public_match(r):
+        return r["id"]==receipt["release_id"] and r["draft"] is False and r["prerelease"] is False \
+            and r["tag_name"]==tag and r["target_commitish"]==commit \
+            and type(r["published_at"]) is str and bool(r["published_at"]) \
+            and asset_map(r,files+[MANIFEST,BUNDLE])==attached
+    require(public_match(released) and public_match(latest), "public release mismatch")
+    mapped=exact_release(tag)
+    require(mapped is not None and public_match(mapped), "published release identity mismatch")
+    exact_tag(tag,commit)
     out=dict(tag=tag,release_id=receipt["release_id"],assets=attached)
     Path("clip-signed-public-receipt.json").write_text(json.dumps(out,sort_keys=True)+"\n")
     print("Verified stable signed release",tag,receipt["release_id"])

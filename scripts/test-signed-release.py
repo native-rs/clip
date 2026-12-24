@@ -2,8 +2,12 @@
 import copy
 import importlib.util
 import json
+import os
+import tempfile
+import urllib.request
 from pathlib import Path
 import unittest
+from unittest.mock import MagicMock, patch
 
 spec=importlib.util.spec_from_file_location("release",Path(__file__).with_name("signed-release.py"))
 r=importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
@@ -56,6 +60,65 @@ class Gate(unittest.TestCase):
         changed=copy.deepcopy(self.release);changed["assets"].append(changed["assets"][0])
         with self.assertRaises(ValueError): r.draft_state(changed,self.tag,self.commit,r.expected_names("0.9.11"),100)
 
+
+    def test_numeric_draft_and_exact_tag(self):
+        def ref_for(path,*args,**kw):
+            self.assertEqual(path,r.BASE+"/git/ref/tags/"+self.tag)
+            return {"ref":"refs/tags/"+self.tag,"object":{"type":"commit","sha":self.commit}}
+        with patch.object(r,"api",side_effect=ref_for): r.exact_tag(self.tag,self.commit)
+        for ref in ({"ref":"refs/heads/"+self.tag,"object":{"type":"commit","sha":self.commit}},
+                    {"ref":"refs/tags/"+self.tag,"object":{"type":"tag","sha":self.commit}},
+                    {"ref":"refs/tags/"+self.tag,"object":{"type":"commit","sha":"b"*40}}):
+            with patch.object(r,"api",return_value=ref),self.assertRaises(ValueError):
+                r.exact_tag(self.tag,self.commit)
+        # Replacing a release behind the same tag never changes the numeric
+        # target; detection occurs before any write.
+        replaced=copy.deepcopy(self.release);replaced["id"]=999
+        with patch.object(r,"current"),patch.object(r,"api",return_value=self.release),patch.object(r,"exact_release",return_value=replaced),self.assertRaises(ValueError):
+            r.recheck_draft(self.tag,self.commit,100,list(self.assets))
+
+    def test_each_attachment_rechecked_no_clobber(self):
+        uploaded=dict(id=500,size=123,sha256="9"*64)
+        assets=dict(self.assets); updated={**assets,r.MANIFEST:uploaded}
+        with patch.object(r,"recheck_draft",side_effect=[assets,updated]) as recheck,patch.object(r,"upload_asset",return_value=uploaded) as upload:
+            self.assertEqual(r.attach_exact(self.tag,self.commit,100,assets,{r.MANIFEST:Path("manifest")}),updated)
+            upload.assert_called_once_with(100,r.MANIFEST,Path("manifest"))
+            self.assertEqual(recheck.call_args_list[0].args[2],100)
+            self.assertEqual(recheck.call_args_list[1].args[2],100)
+        changed={**assets,r.MANIFEST:dict(id=501,size=123,sha256="9"*64)}
+        with patch.object(r,"recheck_draft",side_effect=[assets,changed]),patch.object(r,"upload_asset",return_value=uploaded) as upload,self.assertRaises(ValueError):
+            r.attach_exact(self.tag,self.commit,100,assets,{r.MANIFEST:Path("manifest"),r.BUNDLE:Path("bundle")})
+        upload.assert_called_once_with(100,r.MANIFEST,Path("manifest"))
+        with patch.object(r,"upload_asset") as upload,self.assertRaises(ValueError):
+            r.attach_exact(self.tag,self.commit,100,updated,{r.MANIFEST:Path("manifest")})
+        upload.assert_not_called()
+
+
+    def test_upload_uses_fixed_numeric_endpoint_no_redirect(self):
+        raw=b"fixture manifest"
+        response=MagicMock()
+        response.status=201
+        response.read.return_value=json.dumps({"name":r.MANIFEST,"state":"uploaded","size":len(raw),
+            "digest":"sha256:"+r.sha(raw),"id":500}).encode()
+        response.__enter__.return_value=response
+        opener=MagicMock()
+        opener.open.return_value=response
+        with tempfile.TemporaryDirectory() as tmp:
+            f=Path(tmp)/r.MANIFEST;f.write_bytes(raw)
+            with patch.dict(os.environ,{"GH_TOKEN":"synthetic-not-a-credential"}), \
+                patch.object(urllib.request,"build_opener",return_value=opener) as build:
+                result=r.upload_asset(100,r.MANIFEST,f)
+                self.assertEqual(result,dict(id=500,size=len(raw),sha256=r.sha(raw)))
+                request=opener.open.call_args.args[0]
+                self.assertEqual(request.full_url,"https://uploads.github.com/repos/native-rs/clip/releases/100/assets?name="+r.MANIFEST)
+                self.assertEqual(request.get_method(),"POST")
+                self.assertEqual(request.data,raw)
+                with self.assertRaises(ValueError): build.call_args.args[0].redirect_request(None)
+                # Response digest mismatch prevents even a subsequent upload.
+                response.read.return_value=json.dumps({"name":r.MANIFEST,"state":"uploaded","size":len(raw),
+                    "digest":"sha256:"+"0"*64,"id":500}).encode()
+                with self.assertRaises(ValueError): r.upload_asset(100,r.MANIFEST,f)
+
     def test_verified_certificate_claims(self):
         h="a"*64
         result=[{"verificationResult":{"signature":{"certificate":self.cert},
@@ -63,6 +126,11 @@ class Gate(unittest.TestCase):
                 "subject":[{"name":r.MANIFEST,"digest":{"sha256":h}}]},
             "verifiedTimestamps":[{"type":"Tlog","uri":"https://rekor.sigstore.dev","timestamp":"2026-12-24T05:32:26Z"}]}}]
         r.check_verified(result,self.pin,self.commit,self.run,self.attempt,h)
+        alternate=copy.deepcopy(result)
+        alternate[0]["verificationResult"]["verifiedTimestamps"][0]["uri"]="https://log2025-1.rekor.sigstore.dev"
+        r.check_verified(alternate,self.pin,self.commit,self.run,self.attempt,h)
+        alternate[0]["verificationResult"]["verifiedTimestamps"][0]["uri"]="https://fake.rekor.sigstore.dev"
+        with self.assertRaises(ValueError): r.check_verified(alternate,self.pin,self.commit,self.run,self.attempt,h)
         for key in self.cert:
             changed=copy.deepcopy(result);changed[0]["verificationResult"]["signature"]["certificate"][key]="wrong"
             with self.subTest(key=key),self.assertRaises(ValueError): r.check_verified(changed,self.pin,self.commit,self.run,self.attempt,h)
