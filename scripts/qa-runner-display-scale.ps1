@@ -1,7 +1,7 @@
 # Disposable Windows 11 CI only. Use Windows Settings' supported Scale menu.
 # Do not use registry edits, synthetic WM_DPICHANGED or resize a screenshot.
 [CmdletBinding()]
-param([ValidateSet(100,150)][int]$Percent)
+param([ValidateSet(100,150)][int]$Percent,[switch]$AllowKnownSettingsHost)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -cne 'native-rs/clip' -or $env:RUNNER_OS -ne 'Windows') {
@@ -66,7 +66,9 @@ try {
   # Hosted Windows can delay Settings activation while a system startup
   # overlay is visible. Retry only the supported Settings URI, without clicking
   # or closing that overlay, forcing DPI through the registry, or weakening the
-  # measured 144-DPI requirement. Exhaustion remains a hard fixture failure.
+  # measured 144-DPI requirement. A replicate may classify only the exact
+  # verified known system overlay as NOT TESTED; this never qualifies for DPI
+  # or package coverage. All other failures remain hard.
   $p=$null
   for($try=1;$try -le 3 -and !$p;$try++){
     if((Measure-Dpi) -eq $wanted){Write-Host "Display now really at $Percent%";return}
@@ -79,6 +81,7 @@ try {
     } while(!$p -and (Get-Date) -lt $deadline)
   }
   if(!$p){
+    if((Measure-Dpi) -eq $wanted){Write-Host "Display now really at $Percent%";return}
     # A passive diagnostic image only; no simulated product UI or input proof.
     try {
       Add-Type -AssemblyName System.Drawing
@@ -93,6 +96,10 @@ try {
       [ordered]@{status='settings-unavailable-before-install';wantedDpi=$wanted;actualDpi=(Measure-Dpi);attempts=3;beforeProductLaunch=$true} |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir 'settings-readiness-failure.json') -Encoding utf8NoBOM
     } catch { Write-Warning "Settings diagnostic failed: $_" }
+    if($AllowKnownSettingsHost){
+      ./scripts/qa-win11-settings-host.ps1 -Scale $Percent
+      return
+    }
     throw 'Settings did not open on this runner after three supported activation attempts'
   }
   $deadline=(Get-Date).AddSeconds(30)
