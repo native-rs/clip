@@ -21,13 +21,14 @@ class Gate(unittest.TestCase):
         self.release={"id":100,"draft":True,"prerelease":False,"tag_name":self.tag,"target_commitish":self.commit,
             "assets":[dict(name=n,id=i+10,state="uploaded",size=i+100,digest="sha256:"+"c"*64) for i,n in enumerate(files)]}
         self.assets=r.draft_state(self.release,self.tag,self.commit,files)
-        self.receipt=dict(tag=self.tag,release_id=100,assets=self.assets)
+        self.receipt=dict(tag=self.tag,release_id=100,previous_id=77,previous_tag="v0.9.10",commit=self.commit,run=self.run,attempt=self.attempt,assets=self.assets)
         f=r.installers("0.9.12")[0]; a=self.assets[f]
         p=dict(component="native.clip",protocol="windows.clipboard.sync.v1",repo=r.REPO,repo_id=r.RID,release_id=100,
             tag=self.tag,commit=self.commit,prerelease=False,family="native-setup",arp="native.Clip.Preview_is1",
             publisher="native.",asset=f,asset_id=a["id"],asset_bytes=a["size"],asset_sha256=a["sha256"],
             exe="Buffer.exe",exe_bytes=12345,exe_sha256="d"*64,attestation_run=self.run,attestation_attempt=self.attempt,
-            attestation_job=1000,attestation_artifact=1001,attestation_sha256="e"*64)
+            attestation_job=1000,attestation_artifact=1001,attestation_sha256="e"*64,
+            stage_job=1002,stage_artifact=1003,stage_sha256="a"*64,stage_receipt_sha256="b"*64)
         self.manifest=dict(schema="native.binding-release.v1",sdk_rev="f"*40,bridge_rev="1"*40,proof=p)
         self.cert=dict(subjectAlternativeName=r.SIGNER+"@"+self.pin,buildSignerURI=r.SIGNER+"@"+self.pin,
             buildSignerDigest=self.pin,issuer=r.ISSUER,runnerEnvironment="github-hosted",
@@ -45,7 +46,7 @@ class Gate(unittest.TestCase):
         for field,value in [("repo_id",123),("repo","other/clip"),("tag","v0.9.10"),("commit","b"*40),
             ("release_id",99),("asset_id",88),("asset_sha256","0"*64),("asset_bytes",44),
             ("attestation_attempt",1),("attestation_run",200),("family","inno"),("protocol","other"),
-            ("publisher","foreign"),("exe","wrong.exe"),("prerelease",True)]:
+            ("publisher","foreign"),("exe","wrong.exe"),("prerelease",True),("stage_job",0),("stage_artifact",0),("stage_sha256","invalid"),("stage_receipt_sha256","invalid")]:
             m=copy.deepcopy(self.manifest);m["proof"][field]=value
             with self.subTest(field=field), self.assertRaises(ValueError): self.check_manifest(m)
         # Parser cannot accept duplicate keys or a test schema.
@@ -70,6 +71,49 @@ class Gate(unittest.TestCase):
         with patch.object(r,"run") as execute,self.assertRaises(ValueError):
             r.actions_zip("1234")
         execute.assert_not_called()
+
+    def stage_fixture(self):
+        native,inno=r.installers(self.tag[1:])
+        files={native:b"native setup fixture",inno:b"inno setup fixture"}
+        for n,b in list(files.items()):
+            files[n+".sha256"]=f"{r.sha(b)}  {n}\n".encode()
+        receipt={**self.receipt,"assets":{n:dict(id=200+i,size=len(b),sha256=r.sha(b))
+            for i,(n,b) in enumerate(files.items())}}
+        staged={r.STAGE:r.stage_document(receipt),native:files[native],native+".sha256":files[native+".sha256"]}
+        return receipt,staged,files
+
+    def test_exact_three_entry_stage_and_previous_latest(self):
+        receipt,staged,files=self.stage_fixture()
+        r.validate_stage(staged,receipt)
+        doc=r.decode(staged[r.STAGE])
+        self.assertEqual(set(doc),{"schema","repository_id","component","receipt"})
+        self.assertEqual(doc["repository_id"],r.RID)
+        self.assertEqual(len(doc["receipt"]["assets"]),4)
+        for key,bad in [("previous_id",receipt["release_id"]),("previous_tag",receipt["tag"])]:
+            changed={**receipt,key:bad}
+            with self.subTest(key=key),self.assertRaises(ValueError): r.stage_document(changed)
+        native=r.installers(self.tag[1:])[0]
+        for changed in [{**staged,native:b"other"}, {**staged,"extra.exe":b"x"},
+                        {**staged,r.STAGE:staged[r.STAGE]+b" "},
+                        {**staged,native+".sha256":b"bad"}]:
+            with self.assertRaises(ValueError):r.validate_stage(changed,receipt)
+        latest=dict(id=77,tag_name="v0.9.10",draft=False,prerelease=False)
+        with patch.object(r,"api",return_value=latest):
+            self.assertEqual(r.prior_latest(self.tag,(77,"v0.9.10")),(77,"v0.9.10"))
+            with self.assertRaises(ValueError):r.prior_latest(self.tag,(78,"v0.9.10"))
+
+    def test_redownload_every_numeric_draft_asset(self):
+        receipt,staged,files=self.stage_fixture()
+        lookup={v["id"]:files[k] for k,v in receipt["assets"].items()}
+        def get(*args):
+            self.assertEqual(args[:4],("gh","api","-H","Accept: application/octet-stream"))
+            return lookup[int(args[4].split("/")[-1])]
+        with patch.object(r,"run",side_effect=get) as fetch:
+            r.verify_actual_draft_bytes(receipt,staged)
+            self.assertEqual(fetch.call_count,4)
+        inno=r.installers(self.tag[1:])[1];lookup[receipt["assets"][inno]["id"]]=b"changed"
+        with patch.object(r,"run",side_effect=get),self.assertRaises(ValueError):
+            r.verify_actual_draft_bytes(receipt,staged)
 
     def test_numeric_draft_and_exact_tag(self):
         def ref_for(path,*args,**kw):

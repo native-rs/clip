@@ -63,13 +63,39 @@ try {
   # by the disposable VM's own driver, is session-only and verified separately.
   Write-Host ([ClipScaleQA]::EnableTestResolution());Start-Sleep -Seconds 2
   if ((Measure-Dpi) -eq $wanted) { Write-Host "Display is already at $Percent%";return }
-  Start-Process 'ms-settings:display'
+  # Hosted Windows can delay Settings activation while a system startup
+  # overlay is visible. Retry only the supported Settings URI, without clicking
+  # or closing that overlay, forcing DPI through the registry, or weakening the
+  # measured 144-DPI requirement. Exhaustion remains a hard fixture failure.
+  $p=$null
+  for($try=1;$try -le 3 -and !$p;$try++){
+    if((Measure-Dpi) -eq $wanted){Write-Host "Display now really at $Percent%";return}
+    Write-Host "Request Windows Display Settings (attempt $try/3)"
+    try { Start-Process 'ms-settings:display' } catch { Write-Warning "Settings URI activation failed: $_" }
+    $deadline=(Get-Date).AddSeconds(30)
+    do {
+      Start-Sleep -Milliseconds 300
+      $p=Get-Process SystemSettings -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne ([IntPtr]::Zero) | Select-Object -First 1
+    } while(!$p -and (Get-Date) -lt $deadline)
+  }
+  if(!$p){
+    # A passive diagnostic image only; no simulated product UI or input proof.
+    try {
+      Add-Type -AssemblyName System.Drawing
+      $dir=(New-Item -ItemType Directory -Force target/win11-arm).FullName
+      $bounds=[Windows.Forms.Screen]::PrimaryScreen.Bounds
+      $image=[Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
+      try{
+        $g=[Drawing.Graphics]::FromImage($image)
+        try{$g.CopyFromScreen($bounds.Left,$bounds.Top,0,0,$bounds.Size)}finally{$g.Dispose()}
+        $image.Save((Join-Path $dir 'settings-readiness-failure.png'),[Drawing.Imaging.ImageFormat]::Png)
+      }finally{$image.Dispose()}
+      [ordered]@{status='settings-unavailable-before-install';wantedDpi=$wanted;actualDpi=(Measure-Dpi);attempts=3;beforeProductLaunch=$true} |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir 'settings-readiness-failure.json') -Encoding utf8NoBOM
+    } catch { Write-Warning "Settings diagnostic failed: $_" }
+    throw 'Settings did not open on this runner after three supported activation attempts'
+  }
   $deadline=(Get-Date).AddSeconds(30)
-  do {
-    Start-Sleep -Milliseconds 300
-    $p=Get-Process SystemSettings -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne ([IntPtr]::Zero) | Select-Object -First 1
-  } while(!$p -and (Get-Date) -lt $deadline)
-  if(!$p){throw 'Settings did not open on this runner'}
   $root=[Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
   $desc=[Windows.Automation.TreeScope]::Descendants
   $type=[Windows.Automation.AutomationElement]::ControlTypeProperty
