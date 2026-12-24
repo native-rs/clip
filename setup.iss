@@ -2,7 +2,7 @@
 [Setup]
 AppId=Buffer.Clipboard
 AppName=Clip
-AppVersion=0.9.11
+AppVersion=0.9.12
 AppPublisher=native.
 DefaultDirName={localappdata}\Programs\Buffer
 DefaultGroupName=Clip
@@ -16,7 +16,7 @@ WizardSmallImageFile=assets\setup-mark.bmp
 SetupIconFile=assets\buffer.ico
 UninstallDisplayIcon={app}\buffer.ico
 OutputDir=dist
-OutputBaseFilename=Clip-Setup-0.9.11
+OutputBaseFilename=Clip-Setup-0.9.12
 Compression=lzma2
 SolidCompression=yes
 

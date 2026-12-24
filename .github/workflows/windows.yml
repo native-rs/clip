@@ -8,9 +8,10 @@ permissions:
   contents: read
 concurrency:
   group: clip-${{ github.ref }}
-  cancel-in-progress: false
+  # Only superseded pull-request heads may be cancelled; never main releases.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
-  NATIVE_SETUP_REV: 53c9da15db818855b8a114d090000a9a1e717e9c
+  NATIVE_SETUP_REV: fc69e9a6fe23a2d7a948acb10bf26d4eac58a2ea
 jobs:
   # Run early: this isolates real Windows display capability from the packaging
   # build, rather than discovering a blocked display only after all x64 tests.
@@ -554,6 +555,9 @@ jobs:
     outputs:
       proceed: ${{ steps.prepare.outputs.proceed }}
       receipt_sha: ${{ steps.prepare.outputs.receipt_sha }}
+      stage_receipt_sha: ${{ steps.prepare.outputs.stage_receipt_sha }}
+      stage_artifact_id: ${{ steps.stage.outputs.artifact-id }}
+      stage_artifact_digest: ${{ steps.stage.outputs.artifact-digest }}
       release_id: ${{ steps.prepare.outputs.release_id }}
       artifact_id: ${{ steps.receipt.outputs.artifact-id }}
       artifact_digest: ${{ steps.receipt.outputs.artifact-digest }}
@@ -584,11 +588,19 @@ jobs:
           name: clip-release-draft-receipt-attempt-${{ github.run_attempt }}
           path: clip-release-draft.json
           if-no-files-found: error
+      - id: stage
+        if: steps.prepare.outputs.proceed == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-binding-stage-attempt-${{ github.run_attempt }}
+          path: native-binding-stage/
+          if-no-files-found: error
+          retention-days: 7
 
   sign-binding:
     needs: prepare-draft
     if: needs.prepare-draft.outputs.proceed == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    uses: native-rs/sdk/.github/workflows/release-binding-attest.yml@48f29ae027f224ca64ccfeb9c1a4fb0f5069ac35
+    uses: native-rs/sdk/.github/workflows/release-binding-attest.yml@ead52698112592b8d5b1f03f4234eea478f3d260
     permissions:
       contents: read
       actions: read
@@ -611,13 +623,16 @@ jobs:
       - name: Independently verify signed draft before promotion
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_SIGNER: 48f29ae027f224ca64ccfeb9c1a4fb0f5069ac35
+          EXPECTED_SIGNER: ead52698112592b8d5b1f03f4234eea478f3d260
           OBSERVED_SIGNER: ${{ needs.sign-binding.outputs.signer_sha }}
           ATTESTATION_ID: ${{ needs.sign-binding.outputs.attestation_id }}
           DRAFT_ARTIFACT_ID: ${{ needs.prepare-draft.outputs.artifact_id }}
           DRAFT_ARTIFACT_DIGEST: ${{ needs.prepare-draft.outputs.artifact_digest }}
           DRAFT_RECEIPT_SHA: ${{ needs.prepare-draft.outputs.receipt_sha }}
           DRAFT_RELEASE_ID: ${{ needs.prepare-draft.outputs.release_id }}
+          STAGE_RECEIPT_SHA: ${{ needs.prepare-draft.outputs.stage_receipt_sha }}
+          STAGE_ARTIFACT_ID: ${{ needs.prepare-draft.outputs.stage_artifact_id }}
+          STAGE_ARTIFACT_DIGEST: ${{ needs.prepare-draft.outputs.stage_artifact_digest }}
           SIGNED_ARTIFACT_ID: ${{ needs.sign-binding.outputs.artifact_id }}
           SIGNED_ARTIFACT_DIGEST: ${{ needs.sign-binding.outputs.artifact_digest }}
           MANIFEST_SHA: ${{ needs.sign-binding.outputs.manifest_sha }}

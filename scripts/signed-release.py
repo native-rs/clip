@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ OID = 367345899
 MANIFEST = "native.binding-release.v1.json"
 BUNDLE = "native.binding-release.v1.sigstore.json"
 RECEIPT = "clip-release-draft.json"
+STAGE = "native.binding-stage.v1.json"
 MAX_INSTALLER = 96 * 1024 * 1024
 ISSUER = "https://token.actions.githubusercontent.com"
 SIGNER = "https://github.com/native-rs/sdk/.github/workflows/release-binding-attest.yml"
@@ -72,9 +74,17 @@ def run(*args, timeout=120):
     return subprocess.run(args, stdout=subprocess.PIPE, check=True, timeout=timeout).stdout
 
 
-def api(path, *args, binary=False):
-    data = run("gh", "api", path, *args, *(["-H", "Accept: application/octet-stream"] if binary else []))
-    return data if binary else decode(data)
+def api(path, *args):
+    return decode(run("gh", "api", path, *args))
+
+
+def actions_zip(aid):
+    # Actions ZIP endpoint negotiates JSON, redirects to the immutable binary
+    # archive, and returns raw bytes. Release assets use a different MIME type.
+    # Do not request application/octet-stream from the Actions API (HTTP 415).
+    require(positive(aid), "invalid artifact ZIP ID")
+    return run("gh", "api", "-H", "Accept: application/vnd.github+json",
+        f"{BASE}/actions/artifacts/{aid}/zip")
 
 
 def page(path):
@@ -153,12 +163,21 @@ def exact_tag(tag, commit):
         and ref["object"]["sha"]==commit, "exact lightweight tag does not identify this commit")
 
 
-def current(tag, commit):
+def prior_latest(tag, expected=None):
+    item=api(BASE+"/releases/latest")
+    require(item["draft"] is False and item["prerelease"] is False and positive(item["id"])
+        and semver(item["tag_name"])<semver(tag), "refusing to replace current/newer stable release")
+    pair=(item["id"],item["tag_name"])
+    require(expected is None or pair==expected, "previous Latest identity changed")
+    return pair
+
+
+def current(tag, commit, prior=None):
     main=api(BASE+"/git/ref/heads/main")
     require(main["ref"]=="refs/heads/main" and main["object"]["type"]=="commit"
         and main["object"]["sha"]==commit, "main has advanced")
     exact_tag(tag,commit)
-    require(semver(api(BASE + "/releases/latest")["tag_name"]) < semver(tag), "refusing to replace current/newer stable release")
+    prior_latest(tag,prior)
 
 
 def output(**values):
@@ -173,9 +192,9 @@ def validate_bytes(assets, files):
         require(len(b) == assets[name]["size"] and sha(b) == assets[name]["sha256"], "release bytes mismatch: " + name)
 
 
-def recheck_draft(tag, commit, release_id, names):
+def recheck_draft(tag, commit, release_id, names, prior_latest_pair=None):
     require(positive(release_id), "invalid draft release ID")
-    current(tag, commit)
+    current(tag, commit, prior_latest_pair)
     release = api(f"{BASE}/releases/{release_id}")
     other = exact_release(tag)
     require(other is not None and other["id"] == release_id, "release tag no longer identifies this draft")
@@ -209,15 +228,15 @@ def upload_asset(release_id, name, path):
     return uploaded
 
 
-def attach_exact(tag, commit, release_id, prior, paths):
+def attach_exact(tag, commit, release_id, prior, paths, prior_latest_pair=None):
     # Check before and after *each* POST; on a 422 or any mismatch leave the
     # draft untouched from that point onward instead of clobbering/deleting.
     require(not set(prior).intersection(paths), "refusing to overwrite release asset")
     expected = dict(prior)
     for name, path in paths.items():
-        require(recheck_draft(tag,commit,release_id,list(expected))==expected, "draft changed before upload")
+        require(recheck_draft(tag,commit,release_id,list(expected),prior_latest_pair)==expected, "draft changed before upload")
         expected[name] = upload_asset(release_id,name,path)
-        require(recheck_draft(tag,commit,release_id,list(expected))==expected, "draft changed after upload")
+        require(recheck_draft(tag,commit,release_id,list(expected),prior_latest_pair)==expected, "draft changed after upload")
     return expected
 
 
@@ -236,7 +255,7 @@ def prepare():
     main=api(BASE+"/git/ref/heads/main")
     require(main["ref"]=="refs/heads/main" and main["object"]["type"]=="commit"
         and main["object"]["sha"]==commit, "main advanced before draft")
-    require(semver(api(BASE + "/releases/latest")["tag_name"]) < semver(tag), "new version must be newer")
+    previous=prior_latest(tag)
     for name in installers(ver):
         dest = Path("publish") / name
         if name == installers(ver)[1]:
@@ -256,24 +275,76 @@ def prepare():
     require(len(matching) <= 1, "duplicate tag")
     if not matching:
         api(BASE + "/git/refs", "--method", "POST", "-f", "ref=refs/tags/" + tag, "-f", "sha=" + commit)
-    current(tag, commit)
+    current(tag, commit, previous)
     if found is None:
         found = api(BASE + "/releases", "--method", "POST", "-f", "tag_name="+tag,
             "-f", "target_commitish="+commit, "-f", "name=Clip "+ver, "-F", f"body=@{notes}",
             "-F", "draft=true", "-F", "prerelease=false")
         release_id=found["id"]
         require(draft_state(found,tag,commit,[],release_id)=={}, "new draft is not empty")
-        assets=attach_exact(tag,commit,release_id,{},paths)
+        assets=attach_exact(tag,commit,release_id,{},paths,previous)
     else:
         release_id=found["id"]
         assets=draft_state(found,tag,commit,files,release_id)
     validate_bytes(assets, paths)
-    require(recheck_draft(tag,commit,release_id,files)==assets, "draft changed before receipt")
+    require(recheck_draft(tag,commit,release_id,files,previous)==assets, "draft changed before receipt")
     data = dict(schema="native.clip.release-draft.v1", repo=REPO, commit=commit, tag=tag, run=rid,
-                attempt=attempt, release_id=found["id"], assets=assets)
+                attempt=attempt, release_id=found["id"], previous_id=previous[0], previous_tag=previous[1], assets=assets)
     raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode()
     Path(RECEIPT).write_bytes(raw)
-    output(proceed="true", receipt_sha=sha(raw), release_id=found["id"])
+    staged=Path("native-binding-stage");staged.mkdir()
+    stage_raw=stage_document(data)
+    (staged/STAGE).write_bytes(stage_raw)
+    native=installers(ver)[0]
+    for name in (native,native+".sha256"):
+        (staged/name).write_bytes(paths[name].read_bytes())
+    # Caller stage only transfers native setup; no credentials or other input.
+    validate_stage({n:(staged/n).read_bytes() for n in (STAGE,native,native+".sha256")},data)
+    output(proceed="true", receipt_sha=sha(raw), stage_receipt_sha=sha(stage_raw), release_id=found["id"])
+
+
+def stage_document(receipt):
+    require(positive(receipt["release_id"]) and positive(receipt["previous_id"])
+        and receipt["release_id"]!=receipt["previous_id"]
+        and semver(receipt["previous_tag"])<semver(receipt["tag"]), "invalid staged previous Latest")
+    rows=[dict(id=v["id"],name=n,size=v["size"],digest="sha256:"+v["sha256"],state="uploaded")
+        for n,v in sorted(receipt["assets"].items())]
+    require(asset_map({"assets":rows},expected_names(receipt["tag"][1:]))==receipt["assets"], "invalid stage asset rows")
+    exact={k:receipt[k] for k in ("commit","tag","run","attempt","release_id","previous_id","previous_tag")}
+    exact["assets"]=rows
+    doc=dict(schema="native.binding-stage.v1",repository_id=RID,component="native.clip",receipt=exact)
+    return (json.dumps(doc,sort_keys=True,separators=(",",":"))+"\n").encode()
+
+
+def validate_stage(staged,receipt):
+    native=installers(receipt["tag"][1:])[0]
+    require(set(staged)=={STAGE,native,native+".sha256"}, "unexpected stage archive contents")
+    require(0<len(staged[STAGE])<=16384 and 0<len(staged[native+".sha256"])<=256
+        and 0<len(staged[native])<=MAX_INSTALLER, "oversize stage contents")
+    require(staged[STAGE]==stage_document(receipt), "stage receipt differs from numeric draft receipt")
+    for n in (native,native+".sha256"):
+        data=staged[n];a=receipt["assets"][n]
+        require(len(data)==a["size"] and sha(data)==a["sha256"], "stage bytes mismatch")
+    require(staged[native+".sha256"]==f"{receipt['assets'][native]['sha256']}  {native}\n".encode(), "stage sidecar mismatch")
+
+
+def draft_asset_bytes(asset):
+    require(positive(asset["id"]) and positive(asset["size"]) and asset["size"]<=MAX_INSTALLER
+        and hex64(asset["sha256"]), "invalid draft asset record")
+    # Release assets explicitly negotiate octet-stream (unlike Actions ZIP).
+    raw=run("gh","api","-H","Accept: application/octet-stream",f"{BASE}/releases/assets/{asset['id']}")
+    require(len(raw)==asset["size"] and sha(raw)==asset["sha256"], "draft asset bytes mismatch")
+    return raw
+
+
+def verify_actual_draft_bytes(receipt,staged):
+    native=installers(receipt["tag"][1:])[0]
+    for n in installers(receipt["tag"][1:]):
+        raw=draft_asset_bytes(receipt["assets"][n])
+        side=draft_asset_bytes(receipt["assets"][n+".sha256"])
+        require(side==f"{receipt['assets'][n]['sha256']}  {n}\n".encode(), "actual draft sidecar mismatch")
+        if n==native:
+            require(raw==staged[n] and side==staged[n+".sha256"], "actual draft differs from independently installed stage")
 
 
 def download_zip(aid, digest, name, entries, commit, rid, limit=256*1024):
@@ -285,12 +356,15 @@ def download_zip(aid, digest, name, entries, commit, rid, limit=256*1024):
             and w["id"] == rid and w["repository_id"] == RID and w["head_repository_id"] == RID
             and w["head_branch"] == "main" and w["head_sha"] == commit,
             "artifact identity mismatch")
-    raw = api(f"{BASE}/actions/artifacts/{aid}/zip", binary=True)
+    raw = actions_zip(aid)
     require(len(raw) == a["size_in_bytes"] and sha(raw) == digest, "artifact archive SHA mismatch")
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         require(sorted(z.namelist()) == sorted(entries), "unexpected archive entries")
+        require(sum(i.file_size for i in z.infolist())<=limit, "overlarge expanded artifact")
         for info in z.infolist():
-            require(not info.is_dir() and not info.flag_bits & 1 and 0 < info.file_size <= limit, "invalid archive file")
+            require(not info.is_dir() and not info.flag_bits & 1
+                and stat.S_IFMT(info.external_attr >> 16) in (0,stat.S_IFREG)
+                and 0 < info.file_size <= limit, "invalid archive file")
         return {n: z.read(n) for n in entries}
 
 
@@ -299,7 +373,7 @@ def verify_manifest(raw, receipt, commit, rid, attempt):
     require(set(doc) == {"schema", "sdk_rev", "bridge_rev", "proof"}
             and doc["schema"] == "native.binding-release.v1" and hex40(doc["sdk_rev"]) and hex40(doc["bridge_rev"]), "manifest schema mismatch")
     p = doc["proof"]
-    require(set(p) == set("component protocol repo repo_id release_id tag commit prerelease family arp publisher asset asset_id asset_bytes asset_sha256 exe exe_bytes exe_sha256 attestation_run attestation_attempt attestation_job attestation_artifact attestation_sha256".split()), "unexpected proof fields")
+    require(set(p) == set("component protocol repo repo_id release_id tag commit prerelease family arp publisher asset asset_id asset_bytes asset_sha256 exe exe_bytes exe_sha256 attestation_run attestation_attempt attestation_job attestation_artifact attestation_sha256 stage_job stage_artifact stage_sha256 stage_receipt_sha256".split()), "unexpected proof fields")
     tag = receipt["tag"]
     name = installers(tag[1:])[0]
     asset = receipt["assets"][name]
@@ -310,8 +384,9 @@ def verify_manifest(raw, receipt, commit, rid, attempt):
         attestation_run=rid, attestation_attempt=attempt)
     require(all(p.get(k) == v and type(p[k]) == type(v) for k,v in exact.items()), "manifest not for this exact draft")
     require(positive(p["exe_bytes"]) and p["exe_bytes"] <= MAX_INSTALLER and hex64(p["exe_sha256"])
-            and positive(p["attestation_job"]) and positive(p["attestation_artifact"]) and hex64(p["attestation_sha256"]),
-            "independent installed evidence missing")
+            and positive(p["attestation_job"]) and positive(p["attestation_artifact"]) and hex64(p["attestation_sha256"])
+            and positive(p["stage_job"]) and positive(p["stage_artifact"]) and hex64(p["stage_sha256"])
+            and hex64(p["stage_receipt_sha256"]), "independent installed/stage evidence missing")
     return p
 
 
@@ -347,18 +422,38 @@ def finalize():
     receipt_raw = receipts[RECEIPT]
     require(sha(receipt_raw)==env["DRAFT_RECEIPT_SHA"], "draft receipt SHA mismatch")
     receipt=decode(receipt_raw)
-    require(set(receipt)==set("schema repo commit tag run attempt release_id assets".split())
+    require(set(receipt)==set("schema repo commit tag run attempt release_id previous_id previous_tag assets".split())
         and receipt["schema"]=="native.clip.release-draft.v1" and receipt["repo"]==REPO and receipt["commit"]==commit
         and receipt["tag"]==tag and receipt["run"]==rid and receipt["attempt"]==attempt
         and receipt["release_id"]==int(env["DRAFT_RELEASE_ID"]), "old/foreign draft receipt")
     files=expected_names(ver)
+    previous=(receipt["previous_id"],receipt["previous_tag"])
     def recheck(names):
-        return recheck_draft(tag,commit,receipt["release_id"],names)
+        return recheck_draft(tag,commit,receipt["release_id"],names,previous)
     require(recheck(files)==receipt["assets"], "draft changed before signature verification")
     signed=download_zip(int(env["SIGNED_ARTIFACT_ID"]),env["SIGNED_ARTIFACT_DIGEST"],f"native-binding-signed-manifest-attempt-{attempt}",
         [MANIFEST,BUNDLE],commit,rid)
     require(sha(signed[MANIFEST])==env["MANIFEST_SHA"] and sha(signed[BUNDLE])==env["BUNDLE_SHA"], "signed file digest mismatch")
     proof=verify_manifest(signed[MANIFEST],receipt,commit,rid,attempt)
+    native=installers(ver)[0]
+    require(proof["stage_artifact"]==int(env["STAGE_ARTIFACT_ID"])
+        and proof["stage_sha256"]==env["STAGE_ARTIFACT_DIGEST"]
+        and proof["stage_receipt_sha256"]==env["STAGE_RECEIPT_SHA"], "signed stage references wrong caller artifact")
+    stage=download_zip(proof["stage_artifact"],proof["stage_sha256"],f"native-binding-stage-attempt-{attempt}",
+        [STAGE,native,native+".sha256"],commit,rid,limit=MAX_INSTALLER+65536)
+    require(sha(stage[STAGE])==proof["stage_receipt_sha256"], "stage receipt SHA mismatch")
+    validate_stage(stage,receipt)
+    stage_jobs = [j for pg in decode(run("gh", "api", "--paginate", "--slurp",
+        f"{BASE}/actions/runs/{rid}/attempts/{attempt}/jobs?per_page=100")) for j in pg["jobs"]
+        if j["name"]=="prepare-draft"]
+    require(len(stage_jobs)==1 and stage_jobs[0]["id"]==proof["stage_job"], "wrong stage job")
+    sj=stage_jobs[0];sa=api(f"{BASE}/actions/artifacts/{proof['stage_artifact']}")
+    require(sj["conclusion"]=="success" and sj["run_id"]==rid and sj["run_attempt"]==attempt
+        and sj["head_sha"]==commit and "ubuntu-latest" in sj["labels"]
+        and sj["started_at"]<=sa["created_at"]<=sj["completed_at"], "wrong stage artifact origin")
+    require(recheck(files)==receipt["assets"], "draft changed before independently downloading bytes")
+    verify_actual_draft_bytes(receipt,stage)
+    require(recheck(files)==receipt["assets"], "draft changed during independent download")
     cargo=tomllib.loads(Path("Cargo.toml").read_text())
     mdoc=decode(signed[MANIFEST])
     require(mdoc["sdk_rev"]==cargo["dependencies"]["native-contracts"]["rev"]
@@ -396,11 +491,13 @@ def finalize():
             "--source-digest",commit,"--cert-oidc-issuer",ISSUER,"--deny-self-hosted-runners","--format","json"))
         check_verified(result,pin,commit,rid,attempt,env["MANIFEST_SHA"])
         require(recheck(files)==receipt["assets"],"draft changed during verification")
-        attached=attach_exact(tag,commit,receipt["release_id"],receipt["assets"],{MANIFEST:m,BUNDLE:b})
+        attached=attach_exact(tag,commit,receipt["release_id"],receipt["assets"],{MANIFEST:m,BUNDLE:b},previous)
         require({n:attached[n] for n in files}==receipt["assets"],"original installers changed after attach")
         validate_bytes(attached,{MANIFEST:m,BUNDLE:b})
         # Final prepublication validation uses the *same* exact draft ID.
         require(recheck(files+[MANIFEST,BUNDLE])==attached,"draft changed before promotion")
+        verify_actual_draft_bytes(receipt,stage)
+        require(recheck(files+[MANIFEST,BUNDLE])==attached,"draft changed while rechecking bytes")
         api(f"{BASE}/releases/{receipt['release_id']}", "--method","PATCH","-F","draft=false","-F","prerelease=false","-f","make_latest=true")
     for _ in range(5):
         released=api(f"{BASE}/releases/{receipt['release_id']}")
