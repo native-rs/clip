@@ -72,9 +72,17 @@ def run(*args, timeout=120):
     return subprocess.run(args, stdout=subprocess.PIPE, check=True, timeout=timeout).stdout
 
 
-def api(path, *args, binary=False):
-    data = run("gh", "api", path, *args, *(["-H", "Accept: application/octet-stream"] if binary else []))
-    return data if binary else decode(data)
+def api(path, *args):
+    return decode(run("gh", "api", path, *args))
+
+
+def actions_zip(aid):
+    # Actions ZIP endpoint negotiates JSON, redirects to the immutable binary
+    # archive, and returns raw bytes. Release assets use a different MIME type.
+    # Do not request application/octet-stream from the Actions API (HTTP 415).
+    require(positive(aid), "invalid artifact ZIP ID")
+    return run("gh", "api", "-H", "Accept: application/json",
+        f"{BASE}/actions/artifacts/{aid}/zip")
 
 
 def page(path):
@@ -285,7 +293,7 @@ def download_zip(aid, digest, name, entries, commit, rid, limit=256*1024):
             and w["id"] == rid and w["repository_id"] == RID and w["head_repository_id"] == RID
             and w["head_branch"] == "main" and w["head_sha"] == commit,
             "artifact identity mismatch")
-    raw = api(f"{BASE}/actions/artifacts/{aid}/zip", binary=True)
+    raw = actions_zip(aid)
     require(len(raw) == a["size_in_bytes"] and sha(raw) == digest, "artifact archive SHA mismatch")
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         require(sorted(z.namelist()) == sorted(entries), "unexpected archive entries")

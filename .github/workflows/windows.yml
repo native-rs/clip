@@ -10,7 +10,7 @@ concurrency:
   group: clip-${{ github.ref }}
   cancel-in-progress: false
 env:
-  NATIVE_SETUP_REV: 53c9da15db818855b8a114d090000a9a1e717e9c
+  NATIVE_SETUP_REV: bc531de06e5dcb5f484bef53f2eb0570979ad6e5
 jobs:
   # Run early: this isolates real Windows display capability from the packaging
   # build, rather than discovering a blocked display only after all x64 tests.
@@ -588,7 +588,7 @@ jobs:
   sign-binding:
     needs: prepare-draft
     if: needs.prepare-draft.outputs.proceed == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    uses: native-rs/sdk/.github/workflows/release-binding-attest.yml@48f29ae027f224ca64ccfeb9c1a4fb0f5069ac35
+    uses: native-rs/sdk/.github/workflows/release-binding-attest.yml@737319486cf80576c546bd240715ebd560b05f97
     permissions:
       contents: read
       actions: read
@@ -611,7 +611,7 @@ jobs:
       - name: Independently verify signed draft before promotion
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_SIGNER: 48f29ae027f224ca64ccfeb9c1a4fb0f5069ac35
+          EXPECTED_SIGNER: 737319486cf80576c546bd240715ebd560b05f97
           OBSERVED_SIGNER: ${{ needs.sign-binding.outputs.signer_sha }}
           ATTESTATION_ID: ${{ needs.sign-binding.outputs.attestation_id }}
           DRAFT_ARTIFACT_ID: ${{ needs.prepare-draft.outputs.artifact_id }}

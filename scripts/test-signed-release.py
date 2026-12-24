@@ -16,13 +16,13 @@ r=importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
 class Gate(unittest.TestCase):
     def setUp(self):
         self.commit="a"*40; self.pin="b"*40
-        self.tag="v0.9.11"; self.run=201; self.attempt=2
-        files=r.expected_names("0.9.11")
+        self.tag="v0.9.12"; self.run=201; self.attempt=2
+        files=r.expected_names("0.9.12")
         self.release={"id":100,"draft":True,"prerelease":False,"tag_name":self.tag,"target_commitish":self.commit,
             "assets":[dict(name=n,id=i+10,state="uploaded",size=i+100,digest="sha256:"+"c"*64) for i,n in enumerate(files)]}
         self.assets=r.draft_state(self.release,self.tag,self.commit,files)
         self.receipt=dict(tag=self.tag,release_id=100,assets=self.assets)
-        f=r.installers("0.9.11")[0]; a=self.assets[f]
+        f=r.installers("0.9.12")[0]; a=self.assets[f]
         p=dict(component="native.clip",protocol="windows.clipboard.sync.v1",repo=r.REPO,repo_id=r.RID,release_id=100,
             tag=self.tag,commit=self.commit,prerelease=False,family="native-setup",arp="native.Clip.Preview_is1",
             publisher="native.",asset=f,asset_id=a["id"],asset_bytes=a["size"],asset_sha256=a["sha256"],
@@ -56,10 +56,20 @@ class Gate(unittest.TestCase):
     def test_draft_changes_fail_closed(self):
         for field,value in [("draft",False),("prerelease",True),("target_commitish","b"*40),("id",77)]:
             release=copy.deepcopy(self.release);release[field]=value
-            with self.subTest(field=field), self.assertRaises(ValueError): r.draft_state(release,self.tag,self.commit,r.expected_names("0.9.11"),100)
+            with self.subTest(field=field), self.assertRaises(ValueError): r.draft_state(release,self.tag,self.commit,r.expected_names("0.9.12"),100)
         changed=copy.deepcopy(self.release);changed["assets"].append(changed["assets"][0])
-        with self.assertRaises(ValueError): r.draft_state(changed,self.tag,self.commit,r.expected_names("0.9.11"),100)
+        with self.assertRaises(ValueError): r.draft_state(changed,self.tag,self.commit,r.expected_names("0.9.12"),100)
 
+
+    def test_actions_zip_preserves_raw_archive_with_json_accept(self):
+        raw=b"PK\x03\x04synthetic\x00\xff"
+        with patch.object(r,"run",return_value=raw) as execute:
+            self.assertEqual(r.actions_zip(1234),raw)
+            execute.assert_called_once_with("gh","api","-H","Accept: application/json",
+                r.BASE+"/actions/artifacts/1234/zip")
+        with patch.object(r,"run") as execute,self.assertRaises(ValueError):
+            r.actions_zip("1234")
+        execute.assert_not_called()
 
     def test_numeric_draft_and_exact_tag(self):
         def ref_for(path,*args,**kw):
