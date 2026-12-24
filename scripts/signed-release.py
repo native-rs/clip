@@ -81,7 +81,7 @@ def actions_zip(aid):
     # archive, and returns raw bytes. Release assets use a different MIME type.
     # Do not request application/octet-stream from the Actions API (HTTP 415).
     require(positive(aid), "invalid artifact ZIP ID")
-    return run("gh", "api", "-H", "Accept: application/json",
+    return run("gh", "api", "-H", "Accept: application/vnd.github+json",
         f"{BASE}/actions/artifacts/{aid}/zip")
 
 

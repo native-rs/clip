@@ -65,7 +65,7 @@ class Gate(unittest.TestCase):
         raw=b"PK\x03\x04synthetic\x00\xff"
         with patch.object(r,"run",return_value=raw) as execute:
             self.assertEqual(r.actions_zip(1234),raw)
-            execute.assert_called_once_with("gh","api","-H","Accept: application/json",
+            execute.assert_called_once_with("gh","api","-H","Accept: application/vnd.github+json",
                 r.BASE+"/actions/artifacts/1234/zip")
         with patch.object(r,"run") as execute,self.assertRaises(ValueError):
             r.actions_zip("1234")
