@@ -6,7 +6,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 if ($env:BUFFER_TEST_DIR) { throw 'Fixture must use the real installed app profile, not a test override' }
 $versionOld = $env:CLIP_UPGRADE_FROM
-if ($versionOld -notin '0.9.5','0.9.6','0.9.7','0.9.8','0.9.9') { throw 'Unknown published upgrade baseline' }
+if ($versionOld -notin '0.9.5','0.9.6','0.9.7','0.9.8','0.9.9','0.9.10') { throw 'Unknown published upgrade baseline' }
 $versionNew = (Get-Content 'checks/version.txt' -Raw).Trim()
 if ($versionNew -notmatch '^\d+\.\d+\.\d+$' -or [version]$versionNew -le [version]$versionOld) { throw 'Expected a version newer than the public compatibility fixture' }
 $arpRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -32,6 +32,11 @@ if ($versionOld -eq '0.9.9') {
     foreach ($s in $specs) {$s.Old=$s.Old.Replace('0.9.8','0.9.9')}
     $specs[0].OldSha='e647eeda0889e64f675ffea333acb5f3df40c8d17901d8b66e041e6233e90be4'
     $specs[1].OldSha='c20117c8e910a037913f87cccf65cae86dce2ebce2962dc21abb96fe7a1b2ce2'
+}
+if ($versionOld -eq '0.9.10') {
+    foreach ($s in $specs) {$s.Old=$s.Old.Replace('0.9.8',$versionOld)}
+    $specs[0].OldSha='ee8d9ae18d7469bc00a0ff35aca93348a3bbcfc8e52dad7a8f0277a5cf08ffa9'
+    $specs[1].OldSha='6b5907614214c48703419ef323d35b69eed9b9fa6f063e785ba6ab597524dd73'
 }
 if ($versionOld -eq '0.9.7') {
     foreach ($s in $specs) {
@@ -384,16 +389,16 @@ try {
             $oldApp=Installed-Process $installed
             if (!$oldApp) { $oldApp=Start-Process $installed -ArgumentList '--background' -PassThru }
             if (@($oldApp).Count -ne 1) { throw 'Multiple unexpected Clip background processes' }
-            Wait-Until { Test-Path -LiteralPath $history } '0.9.8 did not save generated text'
+            Wait-Until { Test-Path -LiteralPath $history } "$versionOld did not save generated text"
             $oldHash=(Get-FileHash $history -Algorithm SHA256).Hash
             Set-GeneratedText $labelB
-            Wait-Until { (Get-FileHash $history -Algorithm SHA256).Hash -ne $oldHash } '0.9.8 did not persist the second generated record'
+            Wait-Until { (Get-FileHash $history -Algorithm SHA256).Hash -ne $oldHash } "$versionOld did not persist the second generated record"
             $historyHash=(Get-FileHash $history -Algorithm SHA256).Hash
             $signature=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($history),0,8)
             if ($signature -ne 'BUFFER01') { throw 'Not the real encrypted history store' }
             $report.baseline=Probe-Hotkeys $oldApp $installed
             $oldApp=Ensure-Background $oldApp $installed
-            if ($versionOld -in '0.9.8','0.9.9') {
+            if ($versionOld -in '0.9.8','0.9.9','0.9.10') {
                 $report.publishedOldHistoryBaseline=Test-OldHistoryBaseline $oldApp $installed $labelA $labelB
                 if (!$report.publishedOldHistoryBaseline.matched) { throw 'Already unable to recall generated A on the previously published old app before upgrade' }
                 # Restore B via normal clipboard notification while old Clip is still listening.
@@ -409,11 +414,11 @@ try {
                 $installer = Start-Setup (Resolve-Path -LiteralPath $spec.New).Path $flags
                 Start-Sleep -Milliseconds 450
                 Complete-Setup (Start-Setup $installed @('--exit')) 'Clip cooperative exit request'
-                Wait-Until { $oldApp.HasExited } '0.9.8 did not exit gracefully for Inno'
+                Wait-Until { $oldApp.HasExited } "$versionOld did not exit gracefully for Inno"
             } else {
                 $installer = Start-Setup (Resolve-Path -LiteralPath $spec.New).Path $flags
             }
-            Complete-Setup $installer "$($spec.Id) 0.9.8 to $versionNew upgrade"
+            Complete-Setup $installer "$($spec.Id) $versionOld to $versionNew upgrade"
             Wait-Until { $oldApp.HasExited } 'Old Clip process never exited during upgrade'
             $arpAfter=Assert-Arp $spec $versionNew $installed
             if ($arpAfter.UninstallString -ne $arpBefore.UninstallString) { throw 'In-place ARP uninstall target changed' }

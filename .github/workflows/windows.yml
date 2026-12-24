@@ -6,8 +6,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: clip-${{ github.ref }}
+  cancel-in-progress: false
 env:
-  NATIVE_SETUP_REV: e351ed25648f8337a7ca5b44e7a24df31ee0632a
+  NATIVE_SETUP_REV: 53c9da15db818855b8a114d090000a9a1e717e9c
 jobs:
   # Run early: this isolates real Windows display capability from the packaging
   # build, rather than discovering a blocked display only after all x64 tests.
@@ -67,7 +70,7 @@ jobs:
           (Get-FileHash $setup.FullName).Hash | Set-Content dist/SHA256.txt
       - uses: actions/upload-artifact@v5
         with:
-          name: clip-setup-windows-x64
+          name: clip-setup-windows-x64-attempt-${{ github.run_attempt }}
           path: dist/
       - name: Exercise GPUI preview with isolated sample data
         run: |
@@ -210,7 +213,7 @@ jobs:
           if-no-files-found: warn
       - uses: actions/upload-artifact@v5
         with:
-          name: preview-setup
+          name: preview-setup-attempt-${{ github.run_attempt }}
           path: dist/packages/Clip-Preview-Setup-*-x64.exe
           if-no-files-found: error
 
@@ -218,7 +221,7 @@ jobs:
         run: cargo build --locked --release --example verify_windows_binding
       - uses: actions/upload-artifact@v5
         with:
-          name: windows-binding-probe
+          name: windows-binding-probe-attempt-${{ github.run_attempt }}
           path: target/release/examples/verify_windows_binding.exe
           if-no-files-found: error
       - name: Record both package digests from this build
@@ -239,7 +242,7 @@ jobs:
           } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath checks/binding-build.json -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v5
         with:
-          name: package-digests
+          name: package-digests-attempt-${{ github.run_attempt }}
           path: checks/
           if-no-files-found: error
 
@@ -256,9 +259,11 @@ jobs:
           - {lane: inno, from: '0.9.7'}
           - {lane: inno, from: '0.9.8'}
           - {lane: inno, from: '0.9.9'}
+          - {lane: inno, from: '0.9.10'}
           - {lane: native-preview, from: '0.9.7'}
           - {lane: native-preview, from: '0.9.8'}
           - {lane: native-preview, from: '0.9.9'}
+          - {lane: native-preview, from: '0.9.10'}
           - {lane: locked-uninstaller, from: locked}
     steps:
       - uses: actions/checkout@v6
@@ -266,15 +271,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v6
         with:
-          name: clip-setup-windows-x64
+          name: clip-setup-windows-x64-attempt-${{ github.run_attempt }}
           path: dist/
       - uses: actions/download-artifact@v6
         with:
-          name: preview-setup
+          name: preview-setup-attempt-${{ github.run_attempt }}
           path: dist/packages/
       - uses: actions/download-artifact@v6
         with:
-          name: package-digests
+          name: package-digests-attempt-${{ github.run_attempt }}
           path: checks/
       - if: matrix.lane != 'locked-uninstaller'
         env:
@@ -310,15 +315,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v6
         with:
-          name: clip-setup-windows-x64
+          name: clip-setup-windows-x64-attempt-${{ github.run_attempt }}
           path: dist/
       - uses: actions/download-artifact@v6
         with:
-          name: preview-setup
+          name: preview-setup-attempt-${{ github.run_attempt }}
           path: dist/packages/
       - uses: actions/download-artifact@v6
         with:
-          name: package-digests
+          name: package-digests-attempt-${{ github.run_attempt }}
           path: checks/
       - name: Test real shortcuts, settings, and fallback with only Clip installed
         env:
@@ -342,26 +347,26 @@ jobs:
       fail-fast: false
       matrix:
         lane: [inno, native-preview]
-        scenario: [clean, upgrade-current, upgrade-previous, upgrade-099]
+        scenario: [clean, upgrade-current, upgrade-previous, upgrade-099, upgrade-0910]
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v6
         with:
-          name: clip-setup-windows-x64
+          name: clip-setup-windows-x64-attempt-${{ github.run_attempt }}
           path: dist/
       - uses: actions/download-artifact@v6
         with:
-          name: preview-setup
+          name: preview-setup-attempt-${{ github.run_attempt }}
           path: dist/packages/
       - uses: actions/download-artifact@v6
         with:
-          name: package-digests
+          name: package-digests-attempt-${{ github.run_attempt }}
           path: checks/
       - uses: actions/download-artifact@v6
         with:
-          name: windows-binding-probe
+          name: windows-binding-probe-attempt-${{ github.run_attempt }}
           path: verify/
       - name: Parse the actual Windows fixture
         run: |
@@ -382,7 +387,7 @@ jobs:
           path: settings-failure/
       - uses: actions/upload-artifact@v5
         with:
-          name: binding-evidence-${{ matrix.lane }}-${{ matrix.scenario }}
+          name: binding-evidence-${{ matrix.lane }}-${{ matrix.scenario }}-attempt-${{ github.run_attempt }}
           path: binding-evidence/
           if-no-files-found: error
 
@@ -401,7 +406,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v6
         with:
-          name: preview-setup
+          name: preview-setup-attempt-${{ github.run_attempt }}
           path: candidate
       - name: Upgrade untouched original in place, refuse modified or locked files, preserve user state
         shell: pwsh
@@ -424,11 +429,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v6
         with:
-          name: preview-setup
+          name: preview-setup-attempt-${{ github.run_attempt }}
           path: candidate
       - uses: actions/download-artifact@v6
         with:
-          name: package-digests
+          name: package-digests-attempt-${{ github.run_attempt }}
           path: checks
       - name: Capture the installed history/grid and restore the second original PNG
         shell: pwsh
@@ -459,15 +464,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v6
         with:
-          name: preview-setup
+          name: preview-setup-attempt-${{ github.run_attempt }}
           path: dist/packages
       - uses: actions/download-artifact@v6
         with:
-          name: package-digests
+          name: package-digests-attempt-${{ github.run_attempt }}
           path: checks
       - uses: actions/download-artifact@v6
         with:
-          name: windows-binding-probe
+          name: windows-binding-probe-attempt-${{ github.run_attempt }}
           path: verify
       - name: Establish available client desktop and real scale
         id: client_desktop
@@ -528,94 +533,113 @@ jobs:
             binding-evidence/*.json
           if-no-files-found: warn
 
-  preview:
-    needs: [test, gate, shortcut-consent, installed-binding, installed-images, historical-upgrade, win11-panel]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+  release-policy:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: write
-    concurrency:
-      group: preview-publish
-      cancel-in-progress: false
+      contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v6
+      - run: python3 scripts/test-signed-release.py
+
+  prepare-draft:
+    needs: [test, gate, shortcut-consent, installed-binding, installed-images, historical-upgrade, win11-panel, release-policy]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      proceed: ${{ steps.prepare.outputs.proceed }}
+      receipt_sha: ${{ steps.prepare.outputs.receipt_sha }}
+      release_id: ${{ steps.prepare.outputs.release_id }}
+      artifact_id: ${{ steps.receipt.outputs.artifact-id }}
+      artifact_digest: ${{ steps.receipt.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          name: preview-setup
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: preview-setup-attempt-${{ github.run_attempt }}
           path: publish
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
-          name: clip-setup-windows-x64
+          name: clip-setup-windows-x64-attempt-${{ github.run_attempt }}
           path: publish/stable
-      - name: Publish both verified Windows installer families
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: package-digests-attempt-${{ github.run_attempt }}
+          path: checks
+      - id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="v$version"
-          cd publish
-          asset="Clip-Preview-Setup-${version}-x64.exe"
-          stable="Clip-Setup-${version}.exe"
-          if gh release view "$tag" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/existing.json"; then
-            jq -e --arg preview "$asset" --arg stable "$stable" '
-              def installer($n):
-                (.assets | map(.name)) as $names
-                | ($names | index($n)) != null
-                  and ($names | index($n + ".sha256")) != null;
-              (.isDraft | not) and (.isPrerelease | not) and installer($preview) and installer($stable)
-            ' "$RUNNER_TEMP/existing.json"
-            echo "Version already published. Existing metadata and files kept."
-            exit 0
-          fi
-          # Both archives were created and tested on Windows in this exact workflow run.
-          # Do not publish a tag with an incomplete or renamed setup family.
-          test -s "$asset"
-          test -s "stable/$stable"
-          mv "stable/$stable" "$stable"
-          cmp -s "$asset" "$stable" && { echo "::error::Setup families must not be byte-for-byte copies"; exit 1; }
-          sha256sum "$asset" > "$asset.sha256"
-          sha256sum "$stable" > "$stable.sha256"
-          sha256sum -c "$asset.sha256" "$stable.sha256"
-          notes="$GITHUB_WORKSPACE/release-notes/$tag.md"
-          if ! test -s "$notes" || ! grep -Eq '^[-*] [^[:space:]]' "$notes"; then
-            echo "::error::Добавь список изменений в release-notes/$tag.md"
-            exit 1
-          fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
-          fi
-          previous="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
-          python3 - "$previous" "$tag" <<'PYTHON'
-          import re, sys
-          def semver(tag):
-            if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
-              raise SystemExit(f'Expected a stable version tag, got {tag}')
-            return tuple(map(int, tag[1:].split('.')))
-          if not semver(sys.argv[1]) < semver(sys.argv[2]):
-            raise SystemExit(f'Refusing to replace Latest {sys.argv[1]} with {sys.argv[2]}')
-          PYTHON
-          # GH CLI uploads files to a draft before publishing a release created with assets.
-          gh release create "$tag" "$stable" "$stable.sha256" "$asset" "$asset.sha256" \
-            --target "$GITHUB_SHA" --latest --title "Clip $version" --notes-file "$notes"
-          for attempt in {1..5}; do
-            if test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"; then break; fi
-            sleep 2
-          done
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$tag"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/published.json"
-          jq -e --arg tag "$tag" '.draft == false and .prerelease == false and .tag_name == $tag' "$RUNNER_TEMP/published.json"
-          for file in "$stable" "$stable.sha256" "$asset" "$asset.sha256"; do
-            expected="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
-            jq -e --arg n "$file" --arg sha "$expected" '
-              [.assets[] | select(.name == $n)] | length == 1
-              and .[0].digest == $sha and .[0].state == "uploaded"
-            ' "$RUNNER_TEMP/published.json" > /dev/null
-          done
-          gh release view "$tag" --json url,assets,isPrerelease,isDraft
+        run: python3 scripts/signed-release.py prepare
+      - id: receipt
+        if: steps.prepare.outputs.proceed == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: clip-release-draft-receipt-attempt-${{ github.run_attempt }}
+          path: clip-release-draft.json
+          if-no-files-found: error
+
+  sign-binding:
+    needs: prepare-draft
+    if: needs.prepare-draft.outputs.proceed == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: native-rs/sdk/.github/workflows/release-binding-attest.yml@48f29ae027f224ca64ccfeb9c1a4fb0f5069ac35
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+
+  finalize-release:
+    needs: [prepare-draft, sign-binding]
+    if: needs.prepare-draft.outputs.proceed == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Independently verify signed draft before promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SIGNER: 48f29ae027f224ca64ccfeb9c1a4fb0f5069ac35
+          OBSERVED_SIGNER: ${{ needs.sign-binding.outputs.signer_sha }}
+          ATTESTATION_ID: ${{ needs.sign-binding.outputs.attestation_id }}
+          DRAFT_ARTIFACT_ID: ${{ needs.prepare-draft.outputs.artifact_id }}
+          DRAFT_ARTIFACT_DIGEST: ${{ needs.prepare-draft.outputs.artifact_digest }}
+          DRAFT_RECEIPT_SHA: ${{ needs.prepare-draft.outputs.receipt_sha }}
+          DRAFT_RELEASE_ID: ${{ needs.prepare-draft.outputs.release_id }}
+          SIGNED_ARTIFACT_ID: ${{ needs.sign-binding.outputs.artifact_id }}
+          SIGNED_ARTIFACT_DIGEST: ${{ needs.sign-binding.outputs.artifact_digest }}
+          MANIFEST_SHA: ${{ needs.sign-binding.outputs.manifest_sha }}
+          BUNDLE_SHA: ${{ needs.sign-binding.outputs.bundle_sha }}
+        run: python3 scripts/signed-release.py finalize
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: clip-signed-public-receipt-attempt-${{ github.run_attempt }}
+          path: clip-signed-public-receipt.json
+          if-no-files-found: error
+
+  verify-public:
+    needs: finalize-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: clip-signed-public-receipt-attempt-${{ github.run_attempt }}
+      - run: python3 scripts/signed-release.py verify-public

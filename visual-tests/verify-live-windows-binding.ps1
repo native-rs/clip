@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][ValidateSet('inno','native-preview')][string]$Family,
       [Parameter(Mandatory)][string]$Probe,
-      [ValidateSet('clean','upgrade-current','upgrade-previous','upgrade-099')][string]$Scenario='clean')
+      [ValidateSet('clean','upgrade-current','upgrade-previous','upgrade-099','upgrade-0910')][string]$Scenario='clean')
 $ErrorActionPreference='Stop'
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Disposable Windows fixture only'}
 $Probe=(Resolve-Path $Probe).Path
@@ -144,6 +144,11 @@ if ($Scenario -eq 'upgrade-099') {
     $oldAsset=$oldAsset.Replace('0.9.8',$oldVersion)
     $oldHash=if ($Family -eq 'inno') {'e647eeda0889e64f675ffea333acb5f3df40c8d17901d8b66e041e6233e90be4'} else {'c20117c8e910a037913f87cccf65cae86dce2ebce2962dc21abb96fe7a1b2ce2'}
 }
+if ($Scenario -eq 'upgrade-0910') {
+    $oldVersion='0.9.10'
+    $oldAsset=$oldAsset.Replace('0.9.8',$oldVersion)
+    $oldHash=if ($Family -eq 'inno') {'ee8d9ae18d7469bc00a0ff35aca93348a3bbcfc8e52dad7a8f0277a5cf08ffa9'} else {'6b5907614214c48703419ef323d35b69eed9b9fa6f063e785ba6ab597524dd73'}
+}
 $exe=Join-Path $dir 'Buffer.exe'
 if((Get-FileHash $setup -Algorithm SHA256).Hash -ine $sum){ throw 'Unexpected installer bytes' }
 # Native Setup removes its uninstaller asynchronously and may leave an empty
@@ -252,7 +257,7 @@ try {
         $beforeArp=Get-ItemProperty $arpPath
         Open-Standalone
         Probe-Key @(0x11,0x12) $true $true "public v$oldVersion fallback before upgrade"
-        Toggle-Setting $true -Predecessor:($oldVersion -ne '0.9.9')
+        Toggle-Setting $true -Predecessor:($oldVersion -in '0.9.7','0.9.8')
         Close-Panel
         Probe-Key @(0x5B) $true $false "public v$oldVersion owns key only after actual user consent"
         Close-Panel
