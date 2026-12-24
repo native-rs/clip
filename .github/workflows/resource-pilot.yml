@@ -1,0 +1,26 @@
+name: Clip resource pilot (published bytes only)
+on:
+  push:
+    branches: ['qa/clip-resource-profile-1224']
+permissions:
+  contents: read
+jobs:
+  published-ab:
+    runs-on: windows-2025
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ['99-12','12-99']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: pwsh -NoLogo -NoProfile -STA -File ./scripts/qa-resource-profile.ps1 -Order ${{ matrix.order }}
+        shell: pwsh
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: clip-resources-${{ matrix.order }}
+          path: target/resource-pilot/*
+          if-no-files-found: warn
