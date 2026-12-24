@@ -1,0 +1,17 @@
+[package]
+name = "rust-clipboard"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../src/lib.rs"
+
+[dependencies]
+bincode = "=1.3.3"
+serde = { version = "=1.0.230", features = ["derive", "rc"] }
+
+[target.'cfg(windows)'.dependencies]
+sha2 = "=0.10.9"
+tempfile = "=3.27.0"
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }

@@ -1,0 +1,95 @@
+name: Clip encrypted history candidate (no publication)
+on:
+  push:
+    branches: ['qa/clip-history-wal-1224']
+permissions:
+  contents: read
+jobs:
+  storage-unit:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo test --manifest-path tests/history-mini/Cargo.toml -- --nocapture
+      - run: rustfmt --edition 2024 --config skip_children=true src/lib.rs src/win/store.rs src/win/mod.rs
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: formatted-source-only
+          path: |
+            src/lib.rs
+            src/win/store.rs
+            src/win/mod.rs
+  build:
+    needs: storage-unit
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      NATIVE_SETUP_REV: fc69e9a6fe23a2d7a948acb10bf26d4eac58a2ea
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+      - run: cargo build --release --locked --features hub-preview
+      - uses: actions/cache@v4
+        id: setup-tool
+        with:
+          path: ~/.cargo/bin/native-setup.exe
+          key: native-setup-${{ env.NATIVE_SETUP_REV }}
+      - if: steps.setup-tool.outputs.cache-hit != 'true'
+        run: cargo install --git https://github.com/native-rs/sdk --rev $env:NATIVE_SETUP_REV native-setup --locked
+      - name: Package current native installer without publishing
+        shell: pwsh
+        run: |
+          $stage=New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/preview-files"
+          Copy-Item target/release/rust-clipboard.exe "$stage/Buffer.exe"
+          Copy-Item gpui-apache.txt "$stage/gpui-apache.txt"
+          Copy-Item assets/Inter-OFL.txt "$stage/Inter-LICENSE.txt"
+          $manifest=Get-Content setup.json -Raw | ConvertFrom-Json
+          $manifest.version='0.9.12'
+          $file="$env:RUNNER_TEMP/setup.json"
+          [IO.File]::WriteAllText($file,($manifest | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+          New-Item target/resource-candidate -ItemType Directory -Force | Out-Null
+          native-setup pack --manifest $file --payload $stage --out "$pwd/target/resource-candidate/Clip-Candidate.exe" | Out-Host
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $setupHash=$null
+          for($attempt=0;$attempt -lt 30;$attempt++){
+            try{$setupHash=(Get-FileHash target/resource-candidate/Clip-Candidate.exe -Algorithm SHA256 -ErrorAction Stop).Hash;break}catch{Start-Sleep -Milliseconds 250}
+          }
+          if(!$setupHash){throw 'Candidate package did not become readable'}
+          @{source=$env:GITHUB_SHA;engine=(Get-FileHash "$stage/Buffer.exe" -Algorithm SHA256).Hash;setup=$setupHash} | ConvertTo-Json | Set-Content -Encoding utf8NoBOM target/resource-candidate/digests.json
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Clip-history-candidate-local-only
+          path: target/resource-candidate/*
+  compare:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        order: ['12-cand','cand-12']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: Clip-history-candidate-local-only
+          path: target/resource-candidate
+      - shell: pwsh
+        run: |
+          $d=Get-Content target/resource-candidate/digests.json -Raw | ConvertFrom-Json
+          if($d.source -cne $env:GITHUB_SHA){throw 'Wrong candidate build provenance'}
+          pwsh -NoLogo -NoProfile -STA -File ./scripts/qa-resource-profile.ps1 -Order ${{ matrix.order }} -Candidate target/resource-candidate/Clip-Candidate.exe -CandidateEngine $d.engine -CandidateSetup $d.setup
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: clip-history-resources-${{ matrix.order }}
+          path: target/resource-pilot/*
+          if-no-files-found: warn
