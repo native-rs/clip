@@ -466,24 +466,24 @@ struct App {
 impl App {
     fn new(hwnd: HWND, demo: bool, ui: panel::Panel) -> Self {
         let path = store::directory().join("history.dat");
-        let data = if demo {
-            Ok(example_history())
-        } else {
-            store::load(&path)
-        };
-        let disk_error = data.is_err();
         let receiver = hwnd as usize;
-        let writer = (!disk_error && !demo).then(|| {
-            store::Writer::start(path, move |ok| unsafe {
-                PostMessageW(receiver as HWND, SAVED, usize::from(ok), 0);
-            })
-        });
+        let (history, writer, disk_error) = if demo {
+            (example_history(), None, false)
+        } else {
+            match store::open(&path) {
+                Ok((history, journal)) => (history, Some(store::Writer::start(journal, move |ok| unsafe {
+                    PostMessageW(receiver as HWND, SAVED, usize::from(ok), 0);
+                })), false),
+                // Preserve both existing files on a corrupt/foreign history.
+                Err(_) => (History::default(), None, true),
+            }
+        };
         Self {
             hwnd,
             old_focus: null_mut(),
             paste_target: None,
             ui: Some(ui),
-            history: data.unwrap_or_default(),
+            history,
             removed: None,
             writer,
             formats: clip::Formats::register(),
@@ -1337,7 +1337,9 @@ impl App {
     }
 
     fn shutdown(&mut self) {
-        self.writer.take();
+        if let Some(writer) = self.writer.take() {
+            self.disk_error = !writer.finish(&self.history);
+        }
         disable_hook(&mut self.hook);
         unsafe {
             UnregisterHotKey(self.hwnd, OPEN_KEY);
