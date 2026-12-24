@@ -10,7 +10,7 @@ concurrency:
   group: clip-${{ github.ref }}
   cancel-in-progress: false
 env:
-  NATIVE_SETUP_REV: bc531de06e5dcb5f484bef53f2eb0570979ad6e5
+  NATIVE_SETUP_REV: fc69e9a6fe23a2d7a948acb10bf26d4eac58a2ea
 jobs:
   # Run early: this isolates real Windows display capability from the packaging
   # build, rather than discovering a blocked display only after all x64 tests.
