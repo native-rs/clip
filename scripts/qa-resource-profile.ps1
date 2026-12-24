@@ -123,6 +123,32 @@ try {
    Wait-Until {try{$restored=&$sha ([ClipResource]::Read($fixture.Handle,$pngFmt));$restored -ceq $lastOriginal}catch{return $false}} 'Exact persisted original PNG not restored' 12
    if(Test-Path (Join-Path $env:BUFFER_TEST_DIR 'use-clip-win-v-v1')){throw 'Consent modified by independent shortcut'}
    [ordered]@{version=$version;sourceCommit=$env:GITHUB_SHA;hardCrashReplay=($version -eq 'candidate');order=$Order;host=(Get-CimInstance Win32_OperatingSystem).Caption;arch=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString();installer=$versions[$version].setup;engine=$versions[$version].exe;sourceImageBytes=$historyInput;consentUntouched=$true;persistedImage=$lastOriginal;restoredImage=(&$sha ([ClipResource]::Read($fixture.Handle,$pngFmt)));note='GetProcessIoCounters logical transfer, not physical disk or Task Manager private active WS'} | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM (Join-Path $root "$version-proof.json")
+   if($version -eq 'candidate'){
+     # Exercise the actual synchronous IPC, not merely the writer unit test.
+     # First prepare a real older-format baseline, reopen, then lock it while
+     # a newer journal record is durable. The second process must return the
+     # typed refusal and leave the original resident running.
+     $p=Start-Process $exe -ArgumentList '--native-prepare-exit' -PassThru -Wait
+     if($p.ExitCode){throw 'Initial prepare-exit handshake did not acknowledge'}
+     Wait-Until {$app.HasExited} 'Initial acknowledged process exit' 25;$app.Dispose()
+     $base=Join-Path $env:BUFFER_TEST_DIR 'history.dat';$walPath=Join-Path $env:BUFFER_TEST_DIR 'history.wal'
+     if(!(Test-Path $base) -or (Test-Path $walPath)){throw 'Initial prepare-exit did not finalize legacy store'}
+     $baseBefore=(Get-FileHash $base -Algorithm SHA256).Hash
+     Start-Resident;Put-Text 'fixture lock retry latest';Measure-Phase 'lifecycle-write' 1.5;Wait-Saved 'lifecycle-settle'
+     if(!(Test-Path $walPath)){throw 'Expected durable journal for blocked exit'}
+     $lock=[IO.File]::Open($base,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+     try{
+       $p=Start-Process $exe -ArgumentList '--native-prepare-exit' -PassThru -Wait
+       if($p.ExitCode -ne 3 -or $app.HasExited){throw "Blocked finalizer must refuse and preserve resident, got $($p.ExitCode)"}
+       if(!(Test-Path $walPath)){throw 'Blocked exit removed durable journal'}
+     }finally{$lock.Dispose()}
+     if((Get-FileHash $base -Algorithm SHA256).Hash -cne $baseBefore){throw 'Blocked exit changed original checkpoint'}
+     $p=Start-Process $exe -ArgumentList '--native-prepare-exit' -PassThru -Wait
+     if($p.ExitCode){throw 'Prepare-exit failed after unlock'}
+     Wait-Until {$app.HasExited} 'Unlock/retry acknowledged process exit' 25
+     if((Test-Path $walPath) -or (Get-FileHash $base -Algorithm SHA256).Hash -ceq $baseBefore){throw 'Unlock/retry failed to commit new checkpoint'}
+     @{blockedExitCode=3;residentStayedAlive=$true;oldCheckpointUnchanged=$true;retryExitCode=0;newCheckpoint=(Get-FileHash $base -Algorithm SHA256).Hash} | ConvertTo-Json | Set-Content -Encoding utf8NoBOM (Join-Path $root 'candidate-prepare-exit-proof.json')
+   }
    $verifiedSoFar=$true
   }finally{
    if($samples.Count){$samples | Export-Csv -Encoding utf8NoBOM -NoTypeInformation (Join-Path $root "$version-samples.csv")}
@@ -145,9 +171,12 @@ try {
        [ClipResource]::Put($fixture.Handle,[uint32[]]@(13,$exclude),[byte[][]]@([Text.Encoding]::Unicode.GetBytes("not the earlier image`0"),[BitConverter]::GetBytes([uint32]1)))
        if([ClipResource]::Read($fixture.Handle,$pngFmt)){throw 'PNG must be absent before legacy restore'}
        Start-Resident;Start-Sleep -Milliseconds 900;$fixture.Activate();[void][ClipResource]::SetForegroundWindow($fixture.Handle);Wait-Until {[ClipResource]::GetForegroundWindow() -eq $fixture.Handle} 'Downgrade fixture focus';$shell.SendKeys('^%v');Focus-App;Start-Sleep -Milliseconds 500
+       $shell.SendKeys('^f');$shell.SendKeys('fixture lock retry latest');Start-Sleep -Milliseconds 400;Focus-App;$shell.SendKeys('{ENTER}')
+       Wait-Until {try{$raw=[ClipResource]::Read($fixture.Handle,13);$raw -and [Text.Encoding]::Unicode.GetString([byte[]]$raw).TrimEnd([char]0) -ceq 'fixture lock retry latest'}catch{return $false}} 'Released .9.12 reader did not restore newest checkpoint record' 12
+       Wait-Until {!(Is-Foreground)} 'Legacy restore did not dismiss';$fixture.Activate();[void][ClipResource]::SetForegroundWindow($fixture.Handle);Wait-Until {[ClipResource]::GetForegroundWindow() -eq $fixture.Handle} 'Legacy fixture after text restore';$shell.SendKeys('^%v');Focus-App;Start-Sleep -Milliseconds 500
        [ClipResource]::Click([ClipResource]::GetForegroundWindow(),164,99);Start-Sleep -Milliseconds 1000;Focus-App;[ClipResource]::Click([ClipResource]::GetForegroundWindow(),85,165)
        Wait-Until {try{(&$sha ([ClipResource]::Read($fixture.Handle,$pngFmt))) -ceq $lastOriginal}catch{return $false}} 'Released .9.12 could not restore candidate checkpoint PNG' 12
-       @{cooperativeExitLegacy=$true;legacyExecutable=$versions['0.9.12'].exe;sourceImage=$lastOriginal;restoredImage=(&$sha ([ClipResource]::Read($fixture.Handle,$pngFmt)))}|ConvertTo-Json|Set-Content (Join-Path $root 'candidate-legacy-reader-proof.json')
+       @{cooperativeExitLegacy=$true;newestTextRestored=$true;legacyExecutable=$versions['0.9.12'].exe;sourceImage=$lastOriginal;restoredImage=(&$sha ([ClipResource]::Read($fixture.Handle,$pngFmt)))}|ConvertTo-Json|Set-Content (Join-Path $root 'candidate-legacy-reader-proof.json')
      }finally{if(!$app.HasExited){Exec-Wait $exe '--exit';Wait-Until {$app.HasExited} 'Legacy process exit'};Exec-Wait (Join-Path (Split-Path $exe) 'Uninstall.exe') '/silent';Wait-Until {!(Test-Path $exe) -and !(Test-Path $arp) -and !(Test-Path $registration) -and !(Test-Path (Join-Path (Split-Path $exe) 'Uninstall.exe'))} 'Legacy uninstall cleanup' 25}
    }
   }

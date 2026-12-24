@@ -53,9 +53,14 @@ jobs:
           $file="$env:RUNNER_TEMP/setup.json"
           [IO.File]::WriteAllText($file,($manifest | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
           New-Item target/resource-candidate -ItemType Directory -Force | Out-Null
-          native-setup pack --manifest $file --payload $stage --out "$pwd/target/resource-candidate/Clip-Candidate.exe"
+          native-setup pack --manifest $file --payload $stage --out "$pwd/target/resource-candidate/Clip-Candidate.exe" | Out-Host
           if($LASTEXITCODE){exit $LASTEXITCODE}
-          @{source=$env:GITHUB_SHA;engine=(Get-FileHash "$stage/Buffer.exe" -Algorithm SHA256).Hash;setup=(Get-FileHash target/resource-candidate/Clip-Candidate.exe -Algorithm SHA256).Hash} | ConvertTo-Json | Set-Content -Encoding utf8NoBOM target/resource-candidate/digests.json
+          $setupHash=$null
+          for($attempt=0;$attempt -lt 30;$attempt++){
+            try{$setupHash=(Get-FileHash target/resource-candidate/Clip-Candidate.exe -Algorithm SHA256 -ErrorAction Stop).Hash;break}catch{Start-Sleep -Milliseconds 250}
+          }
+          if(!$setupHash){throw 'Candidate package did not become readable'}
+          @{source=$env:GITHUB_SHA;engine=(Get-FileHash "$stage/Buffer.exe" -Algorithm SHA256).Hash;setup=$setupHash} | ConvertTo-Json | Set-Content -Encoding utf8NoBOM target/resource-candidate/digests.json
       - uses: actions/upload-artifact@v5
         with:
           name: Clip-history-candidate-local-only

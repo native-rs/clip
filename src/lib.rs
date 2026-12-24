@@ -186,47 +186,89 @@ impl History {
     pub fn version(&self) -> HistoryVersion {
         HistoryVersion {
             next_id: self.next_id,
-            entries: self.entries.iter().map(|e| EntryStamp {
-                id: e.id, pinned: e.pinned, timestamp: e.timestamp,
-            }).collect(),
+            entries: self
+                .entries
+                .iter()
+                .map(|e| EntryStamp {
+                    id: e.id,
+                    pinned: e.pinned,
+                    timestamp: e.timestamp,
+                })
+                .collect(),
         }
     }
 
     pub fn delta_from(&self, previous: &HistoryVersion) -> Option<HistoryDelta> {
         let version = self.version();
-        if version == *previous { return None; }
+        if version == *previous {
+            return None;
+        }
         let known: std::collections::HashSet<_> = previous.entries.iter().map(|e| e.id).collect();
-        let new_entries = self.entries.iter().filter(|e| !known.contains(&e.id)).cloned().collect();
-        Some(HistoryDelta { version, new_entries })
+        let new_entries = self
+            .entries
+            .iter()
+            .filter(|e| !known.contains(&e.id))
+            .cloned()
+            .collect();
+        Some(HistoryDelta {
+            version,
+            new_entries,
+        })
     }
 
     /// Replay one authenticated, complete generation transactionally. A corrupt
     /// or inconsistent journal never replaces a partially reconstructed history.
     pub fn apply_delta(&mut self, delta: HistoryDelta) -> bool {
         use std::collections::{HashMap, HashSet};
-        let HistoryDelta { version, new_entries } = delta;
-        if version.next_id < self.next_id || version.entries.len() > MAX_ITEMS { return false; }
-        let old: HashMap<_, _> = self.entries.iter().map(|e| (e.id,e)).collect();
+        let HistoryDelta {
+            version,
+            new_entries,
+        } = delta;
+        if version.next_id < self.next_id || version.entries.len() > MAX_ITEMS {
+            return false;
+        }
+        let old: HashMap<_, _> = self.entries.iter().map(|e| (e.id, e)).collect();
         let mut added = HashMap::new();
         for entry in new_entries {
-            if old.contains_key(&entry.id) || added.insert(entry.id,entry).is_some() { return false; }
+            if old.contains_key(&entry.id) || added.insert(entry.id, entry).is_some() {
+                return false;
+            }
         }
         let mut seen = HashSet::new();
         let mut entries = Vec::with_capacity(version.entries.len());
         let (mut bytes, mut pinned_count, mut pinned_bytes) = (0usize, 0usize, 0usize);
         for stamp in version.entries {
-            if stamp.id == 0 || stamp.id > version.next_id || !seen.insert(stamp.id) { return false; }
-            let Some(mut item) = added.remove(&stamp.id).or_else(|| old.get(&stamp.id).map(|e| (*e).clone())) else { return false; };
+            if stamp.id == 0 || stamp.id > version.next_id || !seen.insert(stamp.id) {
+                return false;
+            }
+            let Some(mut item) = added
+                .remove(&stamp.id)
+                .or_else(|| old.get(&stamp.id).map(|e| (*e).clone()))
+            else {
+                return false;
+            };
             item.pinned = stamp.pinned;
             item.timestamp = stamp.timestamp;
             let size = item.payload.size();
-            if size > MAX_ENTRY { return false; }
+            if size > MAX_ENTRY {
+                return false;
+            }
             bytes = bytes.saturating_add(size);
-            if item.pinned { pinned_count += 1; pinned_bytes = pinned_bytes.saturating_add(size); }
-            if bytes > MAX_HISTORY || pinned_count > MAX_PINNED || pinned_bytes > MAX_HISTORY - MAX_ENTRY { return false; }
+            if item.pinned {
+                pinned_count += 1;
+                pinned_bytes = pinned_bytes.saturating_add(size);
+            }
+            if bytes > MAX_HISTORY
+                || pinned_count > MAX_PINNED
+                || pinned_bytes > MAX_HISTORY - MAX_ENTRY
+            {
+                return false;
+            }
             entries.push(item);
         }
-        if !added.is_empty() { return false; }
+        if !added.is_empty() {
+            return false;
+        }
         self.entries = entries;
         self.next_id = version.next_id;
         true

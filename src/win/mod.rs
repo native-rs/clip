@@ -36,6 +36,12 @@ const DEMO: *const u16 = w!("Buffer.Clipboard.Preview");
 const SREZ_REVISION: u32 = WM_APP + 51;
 const SET_PAUSE: u32 = WM_APP + 52;
 const WINDOWS_BINDING_UI: u32 = WM_APP + 53;
+// Explicit, versioned installer handshake. Ordinary panel WM_CLOSE is still
+// a dismiss gesture; it must not be used as evidence of a durable exit.
+const PREPARE_EXIT: u32 = WM_APP + 54;
+const EXIT_READY: usize = 1;
+const EXIT_BLOCKED: usize = 2;
+const EXIT_BUSY: usize = 3;
 const OPEN: u32 = WM_APP + 1;
 const SAVED: u32 = WM_APP + 3;
 const EXIT: u32 = WM_APP + 4;
@@ -82,6 +88,12 @@ pub fn run() {
     unsafe {
         let demo = std::env::args_os().any(|a| a == "--preview");
         let exit = std::env::args_os().any(|a| a == "--exit");
+        if std::env::args_os().any(|a| a == "--native-prepare-exit") {
+            // Return a typed result to the invoking installer; it must ALSO
+            // wait for its exact original resident PID and refuse replacement
+            // if that process remains alive. Do not force any other process.
+            std::process::exit(prepare_exit_request());
+        }
         let pause = match std::env::args().nth(1).as_deref() {
             Some("--native-pause") => Some(true),
             Some("--native-resume") => Some(false),
@@ -233,31 +245,66 @@ pub fn run() {
 // secondary process is not the resident that actually owns the panel.
 // Transfer only whatever rights Windows has already granted to this launch,
 // and only to a controller running precisely this executable.
-fn handoff_foreground_if_same_exe(controller: HWND) {
+fn resident_pid_if_same_exe(controller: HWND) -> Option<u32> {
     unsafe {
         let mut pid = 0;
-        if GetWindowThreadProcessId(controller, &mut pid) == 0 || pid == 0 { return; }
+        if GetWindowThreadProcessId(controller, &mut pid) == 0 || pid == 0 { return None; }
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() { return; }
+        if process.is_null() { return None; }
         let mut a = vec![0u16; 32_768];
         let mut b = vec![0u16; 32_768];
         let alen = GetModuleFileNameW(null_mut(), a.as_mut_ptr(), a.len() as u32) as usize;
         let mut blen = b.len() as u32;
-        if alen != 0 && alen < a.len()
+        let same = alen != 0 && alen < a.len()
             && QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, b.as_mut_ptr(), &mut blen) != 0
-            && a[..alen] == b[..blen as usize]
-        {
-            AllowSetForegroundWindow(pid);
-        }
+            && a[..alen] == b[..blen as usize];
         CloseHandle(process);
+        same.then_some(pid)
+    }
+}
+
+fn handoff_foreground_if_same_exe(controller: HWND) {
+    if let Some(pid)=resident_pid_if_same_exe(controller){unsafe { AllowSetForegroundWindow(pid); }}
+}
+
+fn prepare_exit_request()->i32 {
+    unsafe {
+        let controller=FindWindowW(CLASS,null());
+        if controller.is_null(){
+            // A mutex with no controller is a starting/stopping resident,
+            // not proof that no process owns the history.
+            let mutex=OpenMutexW(0x0010_0000,0,w!("Local\\Buffer.Clipboard"));
+            if !mutex.is_null(){CloseHandle(mutex);return 4;}
+            return if GetLastError()==ERROR_FILE_NOT_FOUND {0}else{4};
+        }
+        if resident_pid_if_same_exe(controller).is_none(){return 4;}
+        let mut result=0usize;
+        let sent=SendMessageTimeoutW(controller,PREPARE_EXIT,0,0,SMTO_BLOCK|SMTO_ABORTIFHUNG,60_000,&mut result);
+        if sent==0{return 4;}
+        match result {EXIT_READY=>0,EXIT_BLOCKED=>3,_=>4}
     }
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg==PREPARE_EXIT {
+        return with_app(|app| {
+            // Preserve a corrupt or conflicting store as well. Unlike the
+            // user's ordinary Exit, this is permission for binary replacement.
+            if app.disk_error && app.writer.is_none() && !app.shutting_down {
+                if !app.visible(){app.show(false);}
+                app.status="История нуждается в восстановлении. Обновление остановлено.";
+                app.redraw();
+                return EXIT_BLOCKED as LRESULT;
+            }
+            if !app.shutdown(){return EXIT_BLOCKED as LRESULT;}
+            unsafe { if PostMessageW(app.hwnd,EXIT,0,0)==0 {PostQuitMessage(0);} }
+            EXIT_READY as LRESULT
+        }).unwrap_or(EXIT_BUSY as LRESULT);
+    }
     // The proxy and App share the GUI thread. Reconcile here and return the actual
     // result; merely posting a command to the GPUI window is not an acknowledgement.
     if let Some(result) = integration::handle(msg, wp, lp, |enabled| {
-        with_app(|app| app.reconcile_windows_binding(Some(enabled))).flatten()
+        with_app(|app| if app.shutting_down { None } else { app.reconcile_windows_binding(Some(enabled)) }).flatten()
     }) {
         return result;
     }
@@ -458,6 +505,7 @@ struct App {
     clip_retries: u8,
     pending: Option<Restore>,
     disk_error: bool,
+    shutting_down: bool,
     demo: bool,
     status: &'static str,
     updater: update::Updater,
@@ -509,6 +557,7 @@ impl App {
             clip_retries: 0,
             pending: None,
             disk_error,
+            shutting_down: false,
             demo,
             status: "",
             updater: update::Updater::new(hwnd, &store::directory()),
@@ -516,6 +565,7 @@ impl App {
     }
 
     fn message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if self.shutting_down { return Some(0); }
         unsafe {
             match msg {
                 OPEN if wp != 0 && (self.hook.is_null() || lparam_expired(lp)) => (),
@@ -1337,6 +1387,7 @@ impl App {
     }
 
     fn shutdown(&mut self) -> bool {
+        if self.shutting_down { return true; }
         if let Some(writer) = &mut self.writer {
             if !writer.finish(&self.history) {
                 self.disk_error = true;
@@ -1347,6 +1398,8 @@ impl App {
             }
         }
         self.writer.take();
+        self.shutting_down = true;
+        self.paused = true;
         disable_hook(&mut self.hook);
         unsafe {
             UnregisterHotKey(self.hwnd, OPEN_KEY);
